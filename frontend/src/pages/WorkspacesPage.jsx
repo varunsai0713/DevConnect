@@ -120,11 +120,23 @@ export default function WorkspacesPage() {
     let stoppedForAuth = false;
     let attemptIndex = 0;
 
-    // Resolve candidate WebSocket URLs (Vite /ws proxy first, direct backend port fallback on localhost)
+    // Resolve candidate WebSocket URLs (explicit VITE_WS_URL, derived from VITE_API_BASE_URL, or local proxy/port)
     const getWsCandidates = () => {
       if (import.meta.env.VITE_WS_URL) {
         return [import.meta.env.VITE_WS_URL];
       }
+
+      const apiBase = import.meta.env.VITE_API_BASE_URL;
+      if (apiBase && /^https?:\/\//i.test(apiBase)) {
+        try {
+          const parsed = new URL(apiBase);
+          const wsProto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+          return [`${wsProto}//${parsed.host}/ws`];
+        } catch {
+          // Fall through to current window origin
+        }
+      }
+
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const proxyUrl = `${protocol}//${window.location.host}/ws`;
       const wsPort = import.meta.env.VITE_WS_PORT || '8080';

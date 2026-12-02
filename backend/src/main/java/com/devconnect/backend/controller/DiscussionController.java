@@ -11,7 +11,6 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/discussions")
-@CrossOrigin(origins = "*", maxAge = 3600)
 public class DiscussionController {
 
     @Autowired
