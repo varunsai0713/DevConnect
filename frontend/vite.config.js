@@ -4,6 +4,8 @@ import path from 'path';
 import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
+  const backendTarget = process.env.VITE_PROXY_TARGET || 'http://127.0.0.1:8080';
+
   return {
     plugins: [react(), tailwindcss()],
     resolve: {
@@ -17,11 +19,11 @@ export default defineConfig(() => {
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
       proxy: {
         '/api': {
-          target: 'http://localhost:8080',
+          target: backendTarget,
           changeOrigin: true,
         },
         '/ws': {
-          target: 'http://localhost:8080',
+          target: backendTarget,
           ws: true,
           changeOrigin: true,
         },

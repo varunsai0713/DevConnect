@@ -120,15 +120,16 @@ export default function WorkspacesPage() {
     let stoppedForAuth = false;
     let attemptIndex = 0;
 
-    // Resolve candidate WebSocket URLs (Vite /ws proxy first, direct :8080/ws fallback on localhost)
+    // Resolve candidate WebSocket URLs (Vite /ws proxy first, direct backend port fallback on localhost)
     const getWsCandidates = () => {
       if (import.meta.env.VITE_WS_URL) {
         return [import.meta.env.VITE_WS_URL];
       }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const proxyUrl = `${protocol}//${window.location.host}/ws`;
+      const wsPort = import.meta.env.VITE_WS_PORT || '8080';
       if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
-        return [proxyUrl, `${protocol}//${window.location.hostname}:8080/ws`];
+        return [proxyUrl, `${protocol}//${window.location.hostname}:${wsPort}/ws`];
       }
       return [proxyUrl];
     };

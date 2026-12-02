@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import net from 'node:net';
+import http from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,7 +41,7 @@ const tryStartDatabase = () => {
   });
 };
 
-const isPortInUse = (port, host = '127.0.0.1') => {
+const isPortListeningOnHost = (port, host) => {
   return new Promise((resolve) => {
     const socket = net.createConnection({ port, host });
     socket.setTimeout(500);
@@ -58,16 +59,76 @@ const isPortInUse = (port, host = '127.0.0.1') => {
   });
 };
 
+const isPortInUse = async (port) => {
+  const [v4, v6] = await Promise.all([
+    isPortListeningOnHost(port, '127.0.0.1'),
+    isPortListeningOnHost(port, '::1'),
+  ]);
+  return v4 || v6;
+};
+
+const isDevConnectOnPort = (port) => {
+  return new Promise((resolve) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: '/api/auth/signin',
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        timeout: 1500,
+      },
+      (res) => {
+        const contentType = String(res.headers['content-type'] || '').toLowerCase();
+        // DevConnect returns JSON 400/401 on empty POST /api/auth/signin; other services return 403/404 HTML
+        resolve((res.statusCode === 400 || res.statusCode === 401) && contentType.includes('application/json'));
+      },
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on('error', () => resolve(false));
+    req.write('{}');
+    req.end();
+  });
+};
+
+const findFreePort = async (startPort) => {
+  for (let port = startPort; port < startPort + 20; port += 1) {
+    if (!(await isPortInUse(port))) {
+      return port;
+    }
+  }
+  return startPort;
+};
+
 const databaseReady = await tryStartDatabase();
-const backendPortOccupied = await isPortInUse(8080);
+let backendPort = 8080;
+let reuseExistingBackend = false;
+
+if (await isPortInUse(8080)) {
+  if (await isDevConnectOnPort(8080)) {
+    reuseExistingBackend = true;
+    console.warn('[i] Notice: DevConnect backend is already running on port 8080. Reusing it.\n');
+  } else {
+    backendPort = await findFreePort(8081);
+    console.warn(`[!] Notice: Port 8080 is used by another program on your PC. Starting DevConnect backend on port ${backendPort} instead!\n`);
+  }
+}
+
+backendEnv.SERVER_PORT = String(backendPort);
+const frontendEnv = {
+  ...process.env,
+  VITE_PROXY_TARGET: `http://127.0.0.1:${backendPort}`,
+  VITE_WS_PORT: String(backendPort),
+};
 
 if (!databaseReady) {
   console.warn('\n[!] Notice: PostgreSQL container not running (Docker Desktop is stopped or not found).');
-  console.warn('[!] Automatically starting Spring Boot backend with in-memory/file H2 profile so live chat & APIs work immediately!\n');
-}
-
-if (backendPortOccupied) {
-  console.warn('[i] Notice: Port 8080 is already listening. Reusing existing backend instance on http://localhost:8080.\n');
+  console.warn('[!] Automatically starting Spring Boot backend with H2 profile.\n');
+} else {
+  console.log('[i] PostgreSQL container is running — connecting Spring Boot backend to PostgreSQL!\n');
 }
 
 const backendRunCmd = databaseReady
@@ -83,7 +144,7 @@ const processes = [
     name: 'frontend',
     ...command('npm.cmd --prefix frontend run dev', 'npm', ['--prefix', 'frontend', 'run', 'dev']),
   },
-  ...(!backendPortOccupied
+  ...(!reuseExistingBackend
     ? [
         {
           name: 'backend',
@@ -123,7 +184,7 @@ for (const processConfig of processes) {
   const child = spawn(processConfig.command, processConfig.args, {
     cwd: root,
     stdio: 'inherit',
-    ...(processConfig.name === 'backend' ? { env: backendEnv } : {}),
+    env: processConfig.name === 'backend' ? backendEnv : frontendEnv,
   });
   children.push(child);
 

@@ -492,31 +492,15 @@ export const DevConnectProvider = ({ children }) => {
       });
       return await completeAuthSession(response, { fetchProfile: false });
     } catch (apiError) {
-      const errLower = (apiError?.message || '').toLowerCase();
-      // Propagate explicit duplicate errors from server
+      const errMessage = apiError?.message || '';
+      const errLower = errMessage.toLowerCase();
       if (errLower.includes('already taken') || errLower.includes('already in use')) {
         throw apiError;
       }
-
-      console.warn('Backend signup error or service offline, creating local session:', apiError);
-      const fallbackUser = {
-        id: `user-${Date.now()}`,
-        username: finalUsername,
-        fullName: finalFullName,
-        email: finalEmail,
-        role: 'Full Stack Developer',
-        experience: '1 year',
-        location: 'Bengaluru, India',
-        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=150',
-        bio: '',
-        skills: [],
-        socials: { github: '', linkedin: '', portfolio: '' }
-      };
-
-      localStorage.setItem('dc_auth_token', `local_token_${Date.now()}`);
-      setUsers(prev => [...prev.filter(u => u.username !== fallbackUser.username), fallbackUser]);
-      setCurrentUser(fallbackUser);
-      return fallbackUser;
+      if (errMessage && !/failed to fetch|network|5\d\d/i.test(errMessage)) {
+        throw apiError;
+      }
+      throw new Error('Backend server is offline or still starting up. Please wait a few seconds and try again.');
     }
   };
 
@@ -579,7 +563,7 @@ export const DevConnectProvider = ({ children }) => {
         body: { username: email, password },
       });
       return await completeAuthSession(response);
-    } catch {
+    } catch (signinErr) {
       try {
         const signupResponse = await signupWithUniqueUsername({
           baseUsername: username,
@@ -588,32 +572,16 @@ export const DevConnectProvider = ({ children }) => {
           password,
         });
         return await completeAuthSession(signupResponse, { fetchProfile: false });
-      } catch {
-        const fallbackUser = {
-          id: `oauth-${Date.now()}`,
-          username,
-          fullName,
-          email,
-          role: 'Full Stack Developer',
-          experience: '3+ years',
-          location: 'San Francisco, CA',
-          avatar: userDetails.avatar || (provider === 'Google'
-            ? 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&q=80&w=150'
-            : provider === 'GitHub'
-              ? 'https://images.unsplash.com/photo-1570295999919-56ceb5ecca61?auto=format&fit=crop&q=80&w=150'
-              : 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&q=80&w=150'),
-          bio: `Software Engineer connected with ${provider}.`,
-          skills: ['React', 'JavaScript', 'Node.js', 'Spring Boot'],
-          socials: {
-            github: provider === 'GitHub' ? `https://github.com/${username}` : '',
-            linkedin: provider === 'LinkedIn' ? `https://linkedin.com/in/${username}` : '',
-            portfolio: '',
-          },
-        };
-        localStorage.setItem('dc_auth_token', `oauth_token_${Date.now()}`);
-        setUsers(prev => [...prev.filter(u => u.username !== fallbackUser.username), fallbackUser]);
-        setCurrentUser(fallbackUser);
-        return fallbackUser;
+      } catch (signupErr) {
+        const signupMsg = (signupErr?.message || '').toLowerCase();
+        if (signupMsg.includes('already in use')) {
+          throw new Error('This email is already registered with a password. Please sign in using the Email & Password form.');
+        }
+        const errMsg = signupErr?.message || signinErr?.message || '';
+        if (errMsg && !/failed to fetch|network|5\d\d/i.test(errMsg)) {
+          throw new Error(errMsg);
+        }
+        throw new Error('Backend server is offline or still starting up. Please wait a few seconds and try again.');
       }
     }
   };
