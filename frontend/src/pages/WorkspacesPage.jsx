@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Client } from '@stomp/stompjs';
 import { useDevConnect } from '../context/DevConnectContext';
+import { isJwtTokenValid } from '../api/client';
 
 export default function WorkspacesPage() {
   const { 
@@ -38,7 +39,8 @@ export default function WorkspacesPage() {
     fetchPendingJoinRequests,
     handleJoinRequest,
     fetchChannelMessages,
-    markChannelRead
+    markChannelRead,
+    logoutUser
   } = useDevConnect();
 
   // Mobile navigation pane state: 'channels' | 'chat' | 'members'
@@ -64,6 +66,7 @@ export default function WorkspacesPage() {
   const [messageInput, setMessageInput] = useState('');
   const [stompConnected, setStompConnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [wsConnectionIssue, setWsConnectionIssue] = useState(null); // null | 'auth' | 'offline'
   const [rateLimitError, setRateLimitError] = useState('');
   const [typingUsers, setTypingUsers] = useState({});
   const [onlineUsers, setOnlineUsers] = useState({});
@@ -103,7 +106,14 @@ export default function WorkspacesPage() {
   // STOMP WebSocket Connection lifecycle
   useEffect(() => {
     const token = localStorage.getItem('dc_auth_token');
-    if (!token) return;
+    if (!isJwtTokenValid(token)) {
+      setStompConnected(false);
+      setReconnecting(false);
+      setWsConnectionIssue('auth');
+      return;
+    }
+
+    let stoppedForAuth = false;
 
     // Resolve WebSocket URL
     const getWsUrl = () => {
@@ -119,8 +129,19 @@ export default function WorkspacesPage() {
 
     const client = new Client({
       brokerURL: getWsUrl(),
-      connectHeaders: {
-        Authorization: `Bearer ${token}`
+      beforeConnect: () => {
+        const latestToken = localStorage.getItem('dc_auth_token');
+        if (!isJwtTokenValid(latestToken)) {
+          stoppedForAuth = true;
+          setStompConnected(false);
+          setReconnecting(false);
+          setWsConnectionIssue('auth');
+          client.deactivate();
+          return;
+        }
+        client.connectHeaders = {
+          Authorization: `Bearer ${latestToken}`
+        };
       },
       heartbeatIncoming: 10000,
       heartbeatOutgoing: 10000,
@@ -128,6 +149,7 @@ export default function WorkspacesPage() {
       onConnect: () => {
         setStompConnected(true);
         setReconnecting(false);
+        setWsConnectionIssue(null);
 
         // Subscribe to user error queue (rate limits, channel permission errors)
         client.subscribe('/user/queue/errors', (frame) => {
@@ -145,10 +167,21 @@ export default function WorkspacesPage() {
       },
       onWebSocketClose: () => {
         setStompConnected(false);
-        setReconnecting(true);
+        if (!stoppedForAuth) {
+          setReconnecting(true);
+          setWsConnectionIssue('offline');
+        }
       },
       onStompError: (frame) => {
-        console.warn('STOMP protocol error:', frame.headers['message']);
+        const msg = frame.headers?.['message'] || '';
+        console.warn('STOMP protocol error:', msg);
+        if (/jwt|token|unauthenticated|expired|denied/i.test(msg)) {
+          stoppedForAuth = true;
+          setStompConnected(false);
+          setReconnecting(false);
+          setWsConnectionIssue('auth');
+          client.deactivate();
+        }
       }
     });
 
@@ -156,11 +189,12 @@ export default function WorkspacesPage() {
     clientRef.current = client;
 
     return () => {
+      stoppedForAuth = true;
       if (client) {
         client.deactivate();
       }
     };
-  }, []);
+  }, [currentUser?.id, currentUser?.username]);
 
   // Subscribe to Workspace Presence whenever workspace or connection changes
   useEffect(() => {
@@ -713,11 +747,24 @@ export default function WorkspacesPage() {
         </div>
       )}
 
-      {/* Reconnecting Banner */}
-      {reconnecting && (
-        <div className="absolute top-0 inset-x-0 z-40 bg-amber-950/90 border-b border-amber-800 text-amber-200 text-[11px] font-mono py-1 px-4 flex items-center justify-center gap-2">
-          <WifiOff className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
-          <span>Reconnecting to live chat...</span>
+      {/* Reconnecting / Session Banner */}
+      {(reconnecting || wsConnectionIssue === 'auth') && (
+        <div className="absolute top-0 inset-x-0 z-40 bg-amber-950/90 border-b border-amber-800 text-amber-200 text-[11px] font-mono py-1 px-4 flex items-center justify-center gap-3">
+          <WifiOff className="w-3.5 h-3.5 text-amber-400 animate-pulse shrink-0" />
+          {wsConnectionIssue === 'auth' ? (
+            <>
+              <span>Live chat session expired or offline-only. Sign in again to reconnect.</span>
+              <button
+                type="button"
+                onClick={logoutUser}
+                className="px-2 py-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded cursor-pointer transition"
+              >
+                Sign in again
+              </button>
+            </>
+          ) : (
+            <span>Reconnecting to live chat... (Ensure backend server is running on port 8080)</span>
+          )}
         </div>
       )}
 

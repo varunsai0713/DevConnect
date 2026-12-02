@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect } from 'react';
-import { apiRequest } from '../api/client';
+import { apiRequest, isJwtTokenValid } from '../api/client';
 
 const DevConnectContext = createContext(null);
 
@@ -166,7 +166,15 @@ export const DevConnectProvider = ({ children }) => {
 
   const [currentUser, setCurrentUser] = useState(() => {
     const saved = localStorage.getItem('dc_web_current_user');
-    return saved && localStorage.getItem('dc_auth_token') ? JSON.parse(saved) : null;
+    const token = localStorage.getItem('dc_auth_token');
+    if (!saved || !token) return null;
+    const isDummy = token.startsWith('local_') || token.startsWith('oauth_') || token.startsWith('mock_');
+    if (!isDummy && !isJwtTokenValid(token)) {
+      localStorage.removeItem('dc_auth_token');
+      localStorage.removeItem('dc_web_current_user');
+      return null;
+    }
+    return JSON.parse(saved);
   });
 
   const [collabRequests, setCollabRequests] = useState(() => {
@@ -340,6 +348,32 @@ export const DevConnectProvider = ({ children }) => {
 
     upgradeDummyToken();
   }, [currentUser]);
+
+  // Clear expired or server-rejected JWTs on initial load so WebSockets don't loop on 401
+  useEffect(() => {
+    const token = localStorage.getItem('dc_auth_token');
+    if (!token || !currentUser) return;
+    const isDummy = token.startsWith('local_') || token.startsWith('oauth_') || token.startsWith('mock_');
+    if (isDummy) return;
+
+    if (!isJwtTokenValid(token)) {
+      localStorage.removeItem('dc_auth_token');
+      setCurrentUser(null);
+      return;
+    }
+
+    apiRequest('/users/me')
+      .then((profile) => {
+        const freshUser = mapApiUser(profile);
+        setCurrentUser(freshUser);
+      })
+      .catch((err) => {
+        if (err?.status === 401) {
+          localStorage.removeItem('dc_auth_token');
+          setCurrentUser(null);
+        }
+      });
+  }, []);
 
   // Persist JWT and hydrate user profile into React state
   const completeAuthSession = async (authResponse, { fetchProfile = true } = {}) => {
