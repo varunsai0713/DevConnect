@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDevConnect } from '../context/DevConnectContext';
+import { resizeImageFileToDataUrl } from '../api/client';
 import { 
   Shield, 
   User, 
@@ -60,38 +61,14 @@ export default function CompleteProfilePage() {
     }
   };
 
-  const handleCustomFileBypass = (e) => {
+  const handleCustomFileBypass = async (e) => {
     if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          const maxDim = 150;
-          let width = img.width;
-          let height = img.height;
-          if (width > height) {
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, width, height);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-          setAvatar(dataUrl);
-        };
-        img.src = event.target.result;
-      };
-      reader.readAsDataURL(file);
+      try {
+        const dataUrl = await resizeImageFileToDataUrl(e.target.files[0], 150);
+        setAvatar(dataUrl);
+      } catch {
+        setError('Unable to read the selected image file.');
+      }
     }
   };
 

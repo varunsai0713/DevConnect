@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useDevConnect } from '../context/DevConnectContext';
+import { resizeImageFileToDataUrl } from '../api/client';
 import { 
   Shield, 
   Search, 
@@ -96,6 +97,7 @@ export default function DashboardPage({ insideShell = false }) {
   const [editEmail, setEditEmail] = useState(currentUser?.email || '');
   const [editRole, setEditRole] = useState(currentUser?.role || '');
   const [editLocation, setEditLocation] = useState(currentUser?.location || '');
+  const [editAvatar, setEditAvatar] = useState(currentUser?.avatar || '');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [editSuccessMsg, setEditSuccessMsg] = useState('');
   const [editErrorMsg, setEditErrorMsg] = useState('');
@@ -106,8 +108,21 @@ export default function DashboardPage({ insideShell = false }) {
       setEditEmail(currentUser.email || '');
       setEditRole(currentUser.role || '');
       setEditLocation(currentUser.location || '');
+      setEditAvatar(currentUser.avatar || '');
     }
   }, [currentUser]);
+
+  const handleAvatarUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await resizeImageFileToDataUrl(file, 150);
+      setEditAvatar(dataUrl);
+      setEditErrorMsg('');
+    } catch {
+      setEditErrorMsg('Unable to read the selected image file.');
+    }
+  };
 
   const handleSaveAccountProfile = async (e) => {
     e.preventDefault();
@@ -130,8 +145,9 @@ export default function DashboardPage({ insideShell = false }) {
         email: editEmail.trim(),
         role: editRole.trim(),
         location: editLocation.trim(),
+        avatar: editAvatar || currentUser?.avatar,
       });
-      setEditSuccessMsg('Name and email updated successfully!');
+      setEditSuccessMsg('Profile updated and saved permanently!');
       setTimeout(() => {
         setIsSavingProfile(false);
         setShowEditProfileModal(false);
@@ -1103,6 +1119,27 @@ export default function DashboardPage({ insideShell = false }) {
             )}
 
             <form onSubmit={handleSaveAccountProfile} className="space-y-4 mt-4">
+              <div className="flex items-center gap-3.5 p-3 rounded-xl bg-slate-950 border border-slate-800">
+                <img
+                  src={editAvatar || currentUser?.avatar}
+                  alt="Profile preview"
+                  className="w-12 h-12 rounded-lg object-cover border border-indigo-500/40 shrink-0"
+                />
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-semibold text-slate-200">Profile Photo</p>
+                  <p className="text-[10px] text-slate-500">Saved permanently to your account</p>
+                </div>
+                <label className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-indigo-300 hover:text-white rounded-lg text-xs font-medium cursor-pointer transition shrink-0">
+                  Upload Photo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleAvatarUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1.5">
                   Full Name / Display Name

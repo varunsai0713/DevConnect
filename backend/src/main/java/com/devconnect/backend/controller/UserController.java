@@ -42,19 +42,7 @@ public class UserController {
             @RequestBody UserProfileRequest profile) {
         return userRepository.findByUsername(principal.getUsername())
                 .map(user -> {
-                    if (profile.getFullName() != null) user.setFullName(profile.getFullName());
-                    if (profile.getEmail() != null) user.setEmail(profile.getEmail());
-                    if (profile.getRole() != null) user.setRole(profile.getRole());
-                    user.setExperience(profile.getExperience());
-                    user.setLocation(profile.getLocation());
-                    if (profile.getAvatar() != null && !profile.getAvatar().isBlank()) {
-                        user.setAvatar(profile.getAvatar());
-                    }
-                    user.setBio(profile.getBio());
-                    user.setSkills(profile.getSkills() == null ? List.of() : profile.getSkills());
-                    user.setGithubUrl(profile.getGithubUrl());
-                    user.setLinkedinUrl(profile.getLinkedinUrl());
-                    user.setPortfolioUrl(profile.getPortfolioUrl());
+                    applyProfileUpdates(user, profile);
                     return ResponseEntity.ok(toResponse(userRepository.save(user)));
                 })
                 .orElseGet(() -> ResponseEntity.notFound().build());
@@ -79,22 +67,26 @@ public class UserController {
                     if (!user.getUsername().equals(principal.getUsername())) {
                         return ResponseEntity.status(403).<UserProfileResponse>build();
                     }
-                    if (profile.getFullName() != null) user.setFullName(profile.getFullName());
-                    if (profile.getEmail() != null) user.setEmail(profile.getEmail());
-                    if (profile.getRole() != null) user.setRole(profile.getRole());
-                    user.setExperience(profile.getExperience());
-                    user.setLocation(profile.getLocation());
-                    if (profile.getAvatar() != null && !profile.getAvatar().isBlank()) {
-                        user.setAvatar(profile.getAvatar());
-                    }
-                    user.setBio(profile.getBio());
-                    user.setSkills(profile.getSkills() == null ? List.of() : profile.getSkills());
-                    user.setGithubUrl(profile.getGithubUrl());
-                    user.setLinkedinUrl(profile.getLinkedinUrl());
-                    user.setPortfolioUrl(profile.getPortfolioUrl());
+                    applyProfileUpdates(user, profile);
                     return ResponseEntity.ok(toResponse(userRepository.save(user)));
                 })
                 .orElseGet(() -> ResponseEntity.<UserProfileResponse>notFound().build());
+    }
+
+    private void applyProfileUpdates(User user, UserProfileRequest profile) {
+        if (profile.getFullName() != null) user.setFullName(profile.getFullName());
+        if (profile.getEmail() != null) user.setEmail(profile.getEmail());
+        if (profile.getRole() != null) user.setRole(profile.getRole());
+        if (profile.getExperience() != null) user.setExperience(profile.getExperience());
+        if (profile.getLocation() != null) user.setLocation(profile.getLocation());
+        if (profile.getAvatar() != null && !profile.getAvatar().isBlank()) {
+            user.setAvatar(profile.getAvatar());
+        }
+        if (profile.getBio() != null) user.setBio(profile.getBio());
+        if (profile.getSkills() != null) user.setSkills(profile.getSkills());
+        if (profile.getGithubUrl() != null) user.setGithubUrl(profile.getGithubUrl());
+        if (profile.getLinkedinUrl() != null) user.setLinkedinUrl(profile.getLinkedinUrl());
+        if (profile.getPortfolioUrl() != null) user.setPortfolioUrl(profile.getPortfolioUrl());
     }
 
     private UserProfileResponse toResponse(User user) {

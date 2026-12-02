@@ -3,23 +3,71 @@ import { apiRequest, isJwtTokenValid } from '../api/client';
 
 const DevConnectContext = createContext(null);
 
-const mapApiUser = (user) => ({
-  id: String(user.id),
-  username: user.username,
-  fullName: user.fullName,
-  email: user.email,
-  role: user.role === 'ROLE_USER' ? 'Full Stack Developer' : user.role,
-  experience: user.experience || '',
-  location: user.location || '',
-  avatar: user.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=150',
-  bio: user.bio || '',
-  skills: user.skills || [],
-  socials: {
-    github: user.githubUrl || '',
-    linkedin: user.linkedinUrl || '',
-    portfolio: user.portfolioUrl || '',
-  },
-});
+const DEFAULT_AVATAR_URL = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=150';
+const SAVED_AVATARS_KEY = 'dc_saved_avatars';
+
+const isCustomAvatar = (avatar) => Boolean(avatar && !avatar.includes('photo-1534528741775-53994a69daeb'));
+
+const readSavedAvatars = () => {
+  try {
+    const raw = localStorage.getItem(SAVED_AVATARS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveCustomAvatar = (email, username, avatar) => {
+  if (!isCustomAvatar(avatar)) return;
+  const map = readSavedAvatars();
+  if (email) map[email.trim().toLowerCase()] = avatar;
+  if (username) map[username.trim().toLowerCase()] = avatar;
+  try {
+    localStorage.setItem(SAVED_AVATARS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+const getSavedAvatar = (email, username) => {
+  const map = readSavedAvatars();
+  return (
+    (email && map[email.trim().toLowerCase()]) ||
+    (username && map[username.trim().toLowerCase()]) ||
+    null
+  );
+};
+
+const mapApiUser = (user) => {
+  const resolvedAvatar =
+    (isCustomAvatar(user.avatar) ? user.avatar : null) ||
+    getSavedAvatar(user.email, user.username) ||
+    user.avatar ||
+    DEFAULT_AVATAR_URL;
+
+  if (isCustomAvatar(resolvedAvatar)) {
+    saveCustomAvatar(user.email, user.username, resolvedAvatar);
+  }
+
+  return {
+    id: String(user.id),
+    username: user.username,
+    fullName: user.fullName,
+    email: user.email,
+    role: user.role === 'ROLE_USER' ? 'Full Stack Developer' : user.role,
+    experience: user.experience || '',
+    location: user.location || '',
+    avatar: resolvedAvatar,
+    bio: user.bio || '',
+    skills: user.skills || [],
+    socials: {
+      github: user.githubUrl || '',
+      linkedin: user.linkedinUrl || '',
+      portfolio: user.portfolioUrl || '',
+    },
+  };
+};
 
 export const useDevConnect = () => {
   const context = useContext(DevConnectContext);
@@ -283,15 +331,16 @@ export const DevConnectProvider = ({ children }) => {
 
   // Auto-sync user avatar to backend database so other members and messages get the real photo
   useEffect(() => {
-    if (currentUser?.avatar && !currentUser.avatar.includes('photo-1534528741775-53994a69daeb')) {
+    if (isCustomAvatar(currentUser?.avatar)) {
+      saveCustomAvatar(currentUser.email, currentUser.username, currentUser.avatar);
       const token = localStorage.getItem('dc_auth_token');
-      if (token && !token.startsWith('local_') && !token.startsWith('oauth_') && !token.startsWith('mock_')) {
+      if (isJwtTokenValid(token)) {
         apiRequest('/users/me', {
           method: 'PUT',
           body: {
             avatar: currentUser.avatar,
             fullName: currentUser.fullName,
-            email: currentUser.email
+            email: currentUser.email,
           }
         }).catch(() => {});
       }
@@ -364,6 +413,10 @@ export const DevConnectProvider = ({ children }) => {
 
     apiRequest('/users/me')
       .then((profile) => {
+        const savedAvatar = !isCustomAvatar(profile.avatar) ? getSavedAvatar(profile.email, profile.username) : null;
+        if (savedAvatar) {
+          apiRequest('/users/me', { method: 'PUT', body: { avatar: savedAvatar } }).catch(() => {});
+        }
         const freshUser = mapApiUser(profile);
         setCurrentUser(freshUser);
       })
@@ -382,6 +435,10 @@ export const DevConnectProvider = ({ children }) => {
     if (fetchProfile) {
       try {
         const profile = await apiRequest('/users/me');
+        const savedAvatar = !isCustomAvatar(profile.avatar) ? getSavedAvatar(profile.email, profile.username) : null;
+        if (savedAvatar) {
+          apiRequest('/users/me', { method: 'PUT', body: { avatar: savedAvatar } }).catch(() => {});
+        }
         const user = mapApiUser(profile);
         setUsers(prev => [...prev.filter(existing => existing.username !== user.username), user]);
         setCurrentUser(user);
@@ -505,41 +562,8 @@ export const DevConnectProvider = ({ children }) => {
         throw new Error('Invalid username/email or password.');
       }
 
-      // Fallback session only when backend is offline or returns 5xx
-      const existingUser = users.find(u =>
-        (u.username && u.username.toLowerCase() === normalizedInput) ||
-        (u.email && u.email.toLowerCase() === normalizedInput)
-      );
-
-      if (existingUser) {
-        localStorage.setItem('dc_auth_token', `local_token_${Date.now()}`);
-        setCurrentUser(existingUser);
-        return existingUser;
-      }
-
-      console.warn('Backend signin unavailable, activating local session:', apiError);
-      const usernameFromInput = normalizedInput.includes('@')
-        ? normalizedInput.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20)
-        : normalizedInput.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20);
-
-      const fallbackUser = {
-        id: `user-${Date.now()}`,
-        username: usernameFromInput || 'developer',
-        fullName: usernameFromInput || 'Developer',
-        email: normalizedInput.includes('@') ? normalizedInput : `${usernameFromInput}@devconnect.local`,
-        role: 'Full Stack Developer',
-        experience: '1 year',
-        location: 'Bengaluru, India',
-        avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&q=80&w=150',
-        bio: '',
-        skills: [],
-        socials: { github: '', linkedin: '', portfolio: '' }
-      };
-
-      localStorage.setItem('dc_auth_token', `local_token_${Date.now()}`);
-      setUsers(prev => [...prev.filter(u => u.username !== fallbackUser.username), fallbackUser]);
-      setCurrentUser(fallbackUser);
-      return fallbackUser;
+      // Do not create a fake local_token session that breaks live WebSocket chat
+      throw new Error('Backend server (port 8080) is offline or still starting up. Please wait a few seconds and try again.');
     }
   };
 
@@ -594,11 +618,14 @@ export const DevConnectProvider = ({ children }) => {
     }
   };
 
-  const updateAccountProfile = async ({ fullName, email, role, location, bio }) => {
+  const updateAccountProfile = async ({ fullName, email, role, location, bio, avatar }) => {
     if (!currentUser) return;
 
     const trimmedName = fullName?.trim() || currentUser.fullName;
     const trimmedEmail = email?.trim() || currentUser.email;
+    const nextAvatar = avatar || currentUser.avatar;
+
+    saveCustomAvatar(trimmedEmail, currentUser.username, nextAvatar);
 
     const token = localStorage.getItem('dc_auth_token');
     const isMockToken = !token || token.startsWith('mock_') || token.startsWith('oauth_') || token.startsWith('local_');
@@ -618,7 +645,7 @@ export const DevConnectProvider = ({ children }) => {
             githubUrl: currentUser.socials?.github || '',
             linkedinUrl: currentUser.socials?.linkedin || '',
             portfolioUrl: currentUser.socials?.portfolio || '',
-            avatar: currentUser.avatar,
+            avatar: nextAvatar,
           },
         });
         const updatedUser = mapApiUser(profile);
@@ -637,6 +664,7 @@ export const DevConnectProvider = ({ children }) => {
       role: role ?? currentUser.role,
       location: location ?? currentUser.location,
       bio: bio ?? currentUser.bio,
+      avatar: nextAvatar,
     };
 
     setUsers(prev => prev.map(u => u.id === currentUser.id ? updatedUser : u));
@@ -649,6 +677,9 @@ export const DevConnectProvider = ({ children }) => {
 
     const trimmedName = fullName?.trim() || currentUser.fullName;
     const trimmedEmail = email?.trim() || currentUser.email;
+    const nextAvatar = avatar || currentUser.avatar;
+
+    saveCustomAvatar(trimmedEmail, currentUser.username, nextAvatar);
 
     const token = localStorage.getItem('dc_auth_token');
     const isMockToken = !token || token.startsWith('mock_') || token.startsWith('oauth_') || token.startsWith('local_');
@@ -668,7 +699,7 @@ export const DevConnectProvider = ({ children }) => {
             githubUrl: socials?.github || '',
             linkedinUrl: socials?.linkedin || '',
             portfolioUrl: socials?.portfolio || '',
-            avatar: avatar || currentUser.avatar,
+            avatar: nextAvatar,
           },
         });
         const updatedUser = mapApiUser(profile);
@@ -694,7 +725,7 @@ export const DevConnectProvider = ({ children }) => {
         linkedin: socials?.linkedin || '',
         portfolio: socials?.portfolio || '',
       },
-      avatar: avatar || currentUser.avatar,
+      avatar: nextAvatar,
     };
 
     setUsers(prev => prev.map(u => u.id === currentUser.id ? updatedUser : u));
@@ -847,6 +878,34 @@ export const DevConnectProvider = ({ children }) => {
     try {
       const data = await apiRequest('/workspaces');
       if (Array.isArray(data)) {
+        if (data.length === 0) {
+          // Migrate any locally-created workspaces (Date.now() IDs) to the backend when online
+          const localOnly = workspaces.filter(
+            (w) => Number(w.id) > 1000000000000 && w.name
+          );
+          if (localOnly.length > 0) {
+            const synced = [];
+            for (const localWs of localOnly) {
+              try {
+                const created = await apiRequest('/workspaces', {
+                  method: 'POST',
+                  body: { name: localWs.name, description: localWs.description || '' }
+                });
+                synced.push(created);
+              } catch {
+                // Skip if unable to migrate
+              }
+            }
+            if (synced.length > 0) {
+              setWorkspaces(synced);
+              setActiveWorkspaceId(synced[0].id);
+              if (synced[0].channels?.length > 0) {
+                setActiveChannelId(synced[0].channels[0].id);
+              }
+              return synced;
+            }
+          }
+        }
         setWorkspaces(data);
         return data;
       }

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { NavLink, Link, useNavigate, useLocation } from 'react-router-dom';
+import { NavLink, Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { 
   Shield, 
   Search, 
@@ -27,6 +27,10 @@ export default function AppShell({ children }) {
 
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
+
+  if (!currentUser) {
+    return <Navigate to="/login" replace />;
+  }
 
   const handleLogout = () => {
     logoutUser();

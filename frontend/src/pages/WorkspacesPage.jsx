@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { 
   Layers, 
   Hash, 
@@ -24,6 +25,7 @@ import { useDevConnect } from '../context/DevConnectContext';
 import { isJwtTokenValid } from '../api/client';
 
 export default function WorkspacesPage() {
+  const navigate = useNavigate();
   const { 
     currentUser, 
     workspaces, 
@@ -67,6 +69,7 @@ export default function WorkspacesPage() {
   const [stompConnected, setStompConnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [wsConnectionIssue, setWsConnectionIssue] = useState(null); // null | 'auth' | 'offline'
+  const [workspacesSynced, setWorkspacesSynced] = useState(false);
   const [rateLimitError, setRateLimitError] = useState('');
   const [typingUsers, setTypingUsers] = useState({});
   const [onlineUsers, setOnlineUsers] = useState({});
@@ -80,8 +83,9 @@ export default function WorkspacesPage() {
 
   // Initial workspaces fetch
   useEffect(() => {
-    fetchWorkspaces();
-  }, []);
+    setWorkspacesSynced(false);
+    fetchWorkspaces().finally(() => setWorkspacesSynced(true));
+  }, [currentUser?.id, currentUser?.username]);
 
   const currentWorkspace = useMemo(() => {
     return workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0] || null;
@@ -175,7 +179,8 @@ export default function WorkspacesPage() {
       onStompError: (frame) => {
         const msg = frame.headers?.['message'] || '';
         console.warn('STOMP protocol error:', msg);
-        if (/jwt|token|unauthenticated|expired|denied/i.test(msg)) {
+        // Only treat CONNECT-level JWT errors as an auth failure; never kill STOMP on a single subscription error
+        if (/invalid or missing jwt|jwt|expired|unauthenticated/i.test(msg)) {
           stoppedForAuth = true;
           setStompConnected(false);
           setReconnecting(false);
@@ -198,7 +203,8 @@ export default function WorkspacesPage() {
 
   // Subscribe to Workspace Presence whenever workspace or connection changes
   useEffect(() => {
-    if (!clientRef.current || !stompConnected || !currentWorkspace?.id) return;
+    const isBackendWorkspace = currentWorkspace?.id && Number(currentWorkspace.id) < 1000000000000;
+    if (!workspacesSynced || !clientRef.current || !stompConnected || !isBackendWorkspace) return;
 
     const presenceSub = clientRef.current.subscribe(
       `/topic/workspaces/${currentWorkspace.id}/presence`,
@@ -220,7 +226,7 @@ export default function WorkspacesPage() {
     return () => {
       presenceSub.unsubscribe();
     };
-  }, [stompConnected, currentWorkspace?.id]);
+  }, [workspacesSynced, stompConnected, currentWorkspace?.id]);
 
   // Subscribe to Channel Messages & Typing whenever active channel changes
   useEffect(() => {
@@ -261,8 +267,9 @@ export default function WorkspacesPage() {
     // Clear typing users on channel switch
     setTypingUsers({});
 
-    // If STOMP is connected, subscribe to channel topics
-    if (!clientRef.current || !stompConnected) {
+    // If STOMP is connected and channel is persisted in backend, subscribe to channel topics
+    const isBackendChannel = currentChannel?.id && Number(currentChannel.id) < 1000000000000;
+    if (!workspacesSynced || !clientRef.current || !stompConnected || !isBackendChannel) {
       return () => { isCancelled = true; };
     }
 
@@ -357,7 +364,7 @@ export default function WorkspacesPage() {
       messageSub.unsubscribe();
       typingSub.unsubscribe();
     };
-  }, [currentChannel?.id, stompConnected]);
+  }, [workspacesSynced, currentChannel?.id, stompConnected]);
 
   // Cursor-based pagination: fetch older messages on scroll to top
   const handleScroll = useCallback(async () => {
@@ -756,7 +763,7 @@ export default function WorkspacesPage() {
               <span>Live chat session expired or offline-only. Sign in again to reconnect.</span>
               <button
                 type="button"
-                onClick={logoutUser}
+                onClick={() => { logoutUser(); navigate('/login'); }}
                 className="px-2 py-0.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded cursor-pointer transition"
               >
                 Sign in again
