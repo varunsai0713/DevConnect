@@ -118,21 +118,25 @@ export default function WorkspacesPage() {
     }
 
     let stoppedForAuth = false;
+    let attemptIndex = 0;
 
-    // Resolve WebSocket URL
-    const getWsUrl = () => {
+    // Resolve candidate WebSocket URLs (Vite /ws proxy first, direct :8080/ws fallback on localhost)
+    const getWsCandidates = () => {
       if (import.meta.env.VITE_WS_URL) {
-        return import.meta.env.VITE_WS_URL;
+        return [import.meta.env.VITE_WS_URL];
       }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const proxyUrl = `${protocol}//${window.location.host}/ws`;
       if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
-        return `${protocol}//${window.location.hostname}:8080/ws`;
+        return [proxyUrl, `${protocol}//${window.location.hostname}:8080/ws`];
       }
-      return `${protocol}//${window.location.host}/ws`;
+      return [proxyUrl];
     };
 
+    const wsCandidates = getWsCandidates();
+
     const client = new Client({
-      brokerURL: getWsUrl(),
+      brokerURL: wsCandidates[0],
       beforeConnect: () => {
         const latestToken = localStorage.getItem('dc_auth_token');
         if (!isJwtTokenValid(latestToken)) {
@@ -143,6 +147,8 @@ export default function WorkspacesPage() {
           client.deactivate();
           return;
         }
+        client.brokerURL = wsCandidates[attemptIndex % wsCandidates.length];
+        attemptIndex += 1;
         client.connectHeaders = {
           Authorization: `Bearer ${latestToken}`
         };

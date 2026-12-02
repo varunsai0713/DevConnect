@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import net from 'node:net';
 import { existsSync, readFileSync } from 'node:fs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -39,11 +40,34 @@ const tryStartDatabase = () => {
   });
 };
 
+const isPortInUse = (port, host = '127.0.0.1') => {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ port, host });
+    socket.setTimeout(500);
+    socket.on('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.on('timeout', () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.on('error', () => {
+      resolve(false);
+    });
+  });
+};
+
 const databaseReady = await tryStartDatabase();
+const backendPortOccupied = await isPortInUse(8080);
 
 if (!databaseReady) {
   console.warn('\n[!] Notice: PostgreSQL container not running (Docker Desktop is stopped or not found).');
-  console.warn('[!] Automatically starting Spring Boot backend with in-memory H2 profile so live chat & APIs work immediately!\n');
+  console.warn('[!] Automatically starting Spring Boot backend with in-memory/file H2 profile so live chat & APIs work immediately!\n');
+}
+
+if (backendPortOccupied) {
+  console.warn('[i] Notice: Port 8080 is already listening. Reusing existing backend instance on http://localhost:8080.\n');
 }
 
 const backendRunCmd = databaseReady
@@ -59,19 +83,41 @@ const processes = [
     name: 'frontend',
     ...command('npm.cmd --prefix frontend run dev', 'npm', ['--prefix', 'frontend', 'run', 'dev']),
   },
-  {
-    name: 'backend',
-    ...command(
-      backendRunCmd,
-      'sh',
-      backendUnixArgs,
-    ),
-  },
+  ...(!backendPortOccupied
+    ? [
+        {
+          name: 'backend',
+          ...command(
+            backendRunCmd,
+            'sh',
+            backendUnixArgs,
+          ),
+        },
+      ]
+    : []),
 ];
 
 let shuttingDown = false;
 let failure = false;
 const children = [];
+
+function stopChildren(signal = 'SIGTERM') {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  for (const child of children) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) continue;
+    try {
+      if (isWindows && child.pid) {
+        spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      } else {
+        child.kill(signal);
+      }
+    } catch {
+      // Ignore cleanup errors for already-exited processes
+    }
+  }
+}
 
 for (const processConfig of processes) {
   const child = spawn(processConfig.command, processConfig.args, {
@@ -90,11 +136,9 @@ for (const processConfig of processes) {
   });
 
   child.on('exit', (code, signal) => {
-    // If backend exits because PostgreSQL is not running, don't crash the frontend!
     if (processConfig.name === 'backend' && (code !== 0 || signal !== null)) {
       if (!shuttingDown) {
-        console.warn('\n[!] Backend stopped (PostgreSQL is offline). Frontend is still active and running.');
-        console.warn('[!] You can access the app at http://localhost:3000/\n');
+        console.warn(`\n[!] Backend stopped (exit code ${code ?? signal}). Check Java/Maven logs above; frontend remains at http://localhost:3000/\n`);
       }
       return;
     }
@@ -104,7 +148,7 @@ for (const processConfig of processes) {
       stopChildren();
     }
 
-    if (children.every((process) => process.exitCode !== null || process.signalCode !== null)) {
+    if (children.every((proc) => proc.exitCode !== null || proc.signalCode !== null)) {
       process.exitCode = failure ? 1 : 0;
     }
   });
