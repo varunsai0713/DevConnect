@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useDevConnect } from '../context/DevConnectContext';
 import OAuthModal from '../components/OAuthModal';
@@ -8,23 +8,116 @@ import {
   EyeOff, 
   RefreshCw, 
   CheckCircle,
-  AlertTriangle 
+  AlertTriangle,
+  KeyRound,
+  X
 } from 'lucide-react';
+
+const SAVED_LOGINS_KEY = 'dc_saved_logins';
+const LAST_SAVED_KEY = 'dc_last_saved_login';
+
+const readSavedLogins = () => {
+  try {
+    const raw = localStorage.getItem(SAVED_LOGINS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
 
 export default function SignInPage() {
   const navigate = useNavigate();
   const { loginUser, socialLogin } = useDevConnect();
 
+  const [savedLogins, setSavedLogins] = useState(() => readSavedLogins());
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [savePassword, setSavePassword] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  // Pre-fill last saved credentials if present
+  useEffect(() => {
+    try {
+      const lastRaw = localStorage.getItem(LAST_SAVED_KEY);
+      if (lastRaw) {
+        const last = JSON.parse(lastRaw);
+        if (last?.email && last?.password) {
+          setEmail(last.email);
+          setPassword(last.password);
+          setSavePassword(true);
+        }
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+  }, []);
+
   // OAuth modal states
   const [activeOAuthProvider, setActiveOAuthProvider] = useState(null);
   const [isOAuthSubmitting, setIsOAuthSubmitting] = useState(false);
+
+  const persistCredentials = async (enteredEmail, enteredPassword) => {
+    const normalized = enteredEmail.trim().toLowerCase();
+    const existing = readSavedLogins().filter(
+      (entry) => entry.email?.toLowerCase() !== normalized
+    );
+    const updated = [
+      { email: enteredEmail.trim(), password: enteredPassword, savedAt: Date.now() },
+      ...existing,
+    ].slice(0, 5);
+
+    localStorage.setItem(SAVED_LOGINS_KEY, JSON.stringify(updated));
+    localStorage.setItem(
+      LAST_SAVED_KEY,
+      JSON.stringify({ email: enteredEmail.trim(), password: enteredPassword })
+    );
+    setSavedLogins(updated);
+
+    // Also notify the browser's native Password Manager if supported
+    try {
+      if (window.PasswordCredential && navigator.credentials?.store) {
+        const cred = new window.PasswordCredential({
+          id: enteredEmail.trim(),
+          password: enteredPassword,
+        });
+        await navigator.credentials.store(cred);
+      }
+    } catch {
+      // Browser credential store is optional
+    }
+  };
+
+  const removeSavedLogin = (targetEmail) => {
+    const normalized = targetEmail.toLowerCase();
+    const updated = readSavedLogins().filter(
+      (entry) => entry.email?.toLowerCase() !== normalized
+    );
+    localStorage.setItem(SAVED_LOGINS_KEY, JSON.stringify(updated));
+    setSavedLogins(updated);
+
+    try {
+      const lastRaw = localStorage.getItem(LAST_SAVED_KEY);
+      if (lastRaw) {
+        const last = JSON.parse(lastRaw);
+        if (last?.email?.toLowerCase() === normalized) {
+          localStorage.removeItem(LAST_SAVED_KEY);
+        }
+      }
+    } catch {
+      localStorage.removeItem(LAST_SAVED_KEY);
+    }
+  };
+
+  const handleSelectSavedLogin = (entry) => {
+    setEmail(entry.email);
+    setPassword(entry.password);
+    setSavePassword(true);
+    setError('');
+  };
 
   // Standard Username/Email & Password Submission
   const handleSubmit = async (e) => {
@@ -45,7 +138,12 @@ export default function SignInPage() {
     setIsSubmitting(true);
 
     try {
-      const user = await loginUser(email, password);
+      await loginUser(email, password);
+      if (savePassword) {
+        await persistCredentials(email, password);
+      } else {
+        removeSavedLogin(email.trim());
+      }
       setSuccess('Signed in successfully.');
       setIsSubmitting(false);
       navigate('/dashboard');
@@ -169,6 +267,49 @@ export default function SignInPage() {
           </div>
         )}
 
+        {/* Saved Accounts Quick-Fill */}
+        {savedLogins.length > 0 && (
+          <div className="mb-4">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 mb-2">
+              <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
+              <span>Saved logins</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {savedLogins.map((entry) => {
+                const isSelected = email.trim().toLowerCase() === entry.email.toLowerCase();
+                return (
+                  <div
+                    key={entry.email}
+                    className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-md border text-xs transition ${
+                      isSelected
+                        ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSavedLogin(entry)}
+                      className="cursor-pointer truncate max-w-[200px]"
+                      title={`Fill saved credentials for ${entry.email}`}
+                    >
+                      {entry.email}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeSavedLogin(entry.email)}
+                      className="text-slate-500 hover:text-rose-400 p-0.5 rounded cursor-pointer"
+                      aria-label={`Remove saved login for ${entry.email}`}
+                      title="Remove saved login"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Credentials Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -177,6 +318,7 @@ export default function SignInPage() {
             </label>
             <input 
               type="text"
+              name="username"
               autoComplete="username"
               required
               value={email}
@@ -194,6 +336,7 @@ export default function SignInPage() {
             <div className="relative">
               <input 
                 type={showPassword ? 'text' : 'password'}
+                name="password"
                 autoComplete="current-password"
                 required
                 value={password}
@@ -215,7 +358,17 @@ export default function SignInPage() {
                 )}
               </button>
             </div>
-            <div className="mt-2 text-left">
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={savePassword}
+                  onChange={(e) => setSavePassword(e.target.checked)}
+                  disabled={isSubmitting}
+                  className="w-3.5 h-3.5 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-indigo-500/30 cursor-pointer accent-indigo-600"
+                />
+                <span>Save password</span>
+              </label>
               <Link 
                 to="/forgot-password" 
                 className="text-xs text-indigo-400 hover:text-indigo-300 hover:underline font-normal"

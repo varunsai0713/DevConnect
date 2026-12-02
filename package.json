@@ -6,5 +6,8 @@
     "dev": "node scripts/dev.js",
     "dev:frontend": "npm --prefix frontend run dev",
     "dev:backend": "backend\\mvnw.cmd -f backend\\pom.xml spring-boot:run"
+  },
+  "dependencies": {
+    "vite": "^8.4.1"
   }
 }

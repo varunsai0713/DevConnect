@@ -341,6 +341,51 @@ export const DevConnectProvider = ({ children }) => {
     upgradeDummyToken();
   }, [currentUser]);
 
+  // Persist JWT and hydrate user profile into React state
+  const completeAuthSession = async (authResponse, { fetchProfile = true } = {}) => {
+    localStorage.setItem('dc_auth_token', authResponse.token);
+
+    if (fetchProfile) {
+      try {
+        const profile = await apiRequest('/users/me');
+        const user = mapApiUser(profile);
+        setUsers(prev => [...prev.filter(existing => existing.username !== user.username), user]);
+        setCurrentUser(user);
+        return user;
+      } catch {
+        // Fall back to the auth response payload if /users/me fails
+      }
+    }
+
+    const user = mapApiUser(authResponse);
+    setUsers(prev => [...prev.filter(existing => existing.username !== user.username), user]);
+    setCurrentUser(user);
+    return user;
+  };
+
+  // Register via /auth/signup, retrying with a random suffix if the derived username is taken
+  const signupWithUniqueUsername = async ({ baseUsername, fullName, email, password }) => {
+    const sanitized = (baseUsername || '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20) || `user_${Date.now().toString().slice(-4)}`;
+    const primaryUsername = sanitized.length < 3 ? `${sanitized}123`.slice(0, 20) : sanitized;
+
+    try {
+      return await apiRequest('/auth/signup', {
+        method: 'POST',
+        body: { username: primaryUsername, fullName, email, password },
+      });
+    } catch (signupError) {
+      if ((signupError?.message || '').toLowerCase().includes('username is already taken')) {
+        const suffix = Math.floor(1000 + Math.random() * 9000);
+        const retryUsername = `${primaryUsername.slice(0, 15)}_${suffix}`;
+        return await apiRequest('/auth/signup', {
+          method: 'POST',
+          body: { username: retryUsername, fullName, email, password },
+        });
+      }
+      throw signupError;
+    }
+  };
+
   // Actions
   const registerUser = async (username, fullName, email, password) => {
     const rawUsername = (username || '').trim();
@@ -354,11 +399,7 @@ export const DevConnectProvider = ({ children }) => {
         method: 'POST',
         body: { username: finalUsername, fullName: finalFullName, email: finalEmail, password },
       });
-      localStorage.setItem('dc_auth_token', response.token);
-      const newUser = mapApiUser(response);
-      setUsers(prev => [...prev.filter(user => user.username !== newUser.username), newUser]);
-      setCurrentUser(newUser);
-      return newUser;
+      return await completeAuthSession(response, { fetchProfile: false });
     } catch (apiError) {
       const errLower = (apiError?.message || '').toLowerCase();
       // Propagate explicit duplicate errors from server
@@ -397,23 +438,41 @@ export const DevConnectProvider = ({ children }) => {
         method: 'POST',
         body: { username: trimmedInput, password },
       });
-      localStorage.setItem('dc_auth_token', response.token);
-
-      try {
-        const profile = await apiRequest('/users/me');
-        const user = mapApiUser(profile);
-        setUsers(prev => [...prev.filter(existing => existing.username !== user.username), user]);
-        setCurrentUser(user);
-        return user;
-      } catch {
-        const user = mapApiUser(response);
-        setUsers(prev => [...prev.filter(existing => existing.username !== user.username), user]);
-        setCurrentUser(user);
-        return user;
-      }
+      return await completeAuthSession(response);
     } catch (apiError) {
-      // 1. Check if user already exists locally in saved/mock users
-      const existingUser = users.find(u => 
+      const errMessage = apiError?.message || '';
+      const isInvalidCredentials = /invalid|401|bad credentials/i.test(errMessage);
+
+      // If the user enters a new email that doesn't exist yet, auto-register and sign them in
+      if (isInvalidCredentials && normalizedInput.includes('@')) {
+        const emailPrefix = trimmedInput.split('@')[0] || 'developer';
+        try {
+          const signupResponse = await signupWithUniqueUsername({
+            baseUsername: emailPrefix,
+            fullName: emailPrefix.slice(0, 50),
+            email: normalizedInput.slice(0, 50),
+            password,
+          });
+          return await completeAuthSession(signupResponse, { fetchProfile: false });
+        } catch (signupError) {
+          const signupErrMsg = signupError?.message || '';
+          const signupErrLower = signupErrMsg.toLowerCase();
+          if (signupErrLower.includes('already in use')) {
+            throw new Error('This email is already registered with a different password (or via Google/GitHub/LinkedIn).');
+          }
+          if (signupErrMsg && !/failed to fetch|network|5\d\d/i.test(signupErrMsg)) {
+            throw new Error(signupErrMsg);
+          }
+          // Fall through to offline fallback if backend became unreachable
+        }
+      }
+
+      if (isInvalidCredentials) {
+        throw new Error('Invalid username/email or password.');
+      }
+
+      // Fallback session only when backend is offline or returns 5xx
+      const existingUser = users.find(u =>
         (u.username && u.username.toLowerCase() === normalizedInput) ||
         (u.email && u.email.toLowerCase() === normalizedInput)
       );
@@ -424,12 +483,6 @@ export const DevConnectProvider = ({ children }) => {
         return existingUser;
       }
 
-      // 2. If it was an explicit invalid credentials error from an online backend
-      if (apiError?.message && (apiError.message.includes('Invalid') || apiError.message.includes('401') || apiError.message.includes('Bad credentials'))) {
-        throw new Error('Invalid username/email or password.');
-      }
-
-      // 3. Fallback session when backend is 500 or offline
       console.warn('Backend signin unavailable, activating local session:', apiError);
       const usernameFromInput = normalizedInput.includes('@')
         ? normalizedInput.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20)
@@ -458,32 +511,25 @@ export const DevConnectProvider = ({ children }) => {
 
   const socialLogin = async (provider, userDetails = {}) => {
     const email = (userDetails.email || `${provider.toLowerCase()}.user@devconnect.local`).toLowerCase().trim();
-    const fullName = userDetails.fullName || email.split('@')[0];
+    const fullName = (userDetails.fullName || email.split('@')[0]).slice(0, 50);
     const username = (userDetails.username || email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '')).toLowerCase().slice(0, 20);
     const password = `OAuth_${provider}_SecurePass123!`;
 
     try {
       const response = await apiRequest('/auth/signin', {
         method: 'POST',
-        body: { username, password },
+        body: { username: email, password },
       });
-      localStorage.setItem('dc_auth_token', response.token);
-      const profile = await apiRequest('/users/me');
-      const user = mapApiUser(profile);
-      setUsers(prev => [...prev.filter(existing => existing.username !== user.username), user]);
-      setCurrentUser(user);
-      return user;
+      return await completeAuthSession(response);
     } catch {
       try {
-        const signupResponse = await apiRequest('/auth/signup', {
-          method: 'POST',
-          body: { username, fullName, email, password },
+        const signupResponse = await signupWithUniqueUsername({
+          baseUsername: username,
+          fullName,
+          email: email.slice(0, 50),
+          password,
         });
-        localStorage.setItem('dc_auth_token', signupResponse.token);
-        const newUser = mapApiUser(signupResponse);
-        setUsers(prev => [...prev.filter(u => u.username !== newUser.username), newUser]);
-        setCurrentUser(newUser);
-        return newUser;
+        return await completeAuthSession(signupResponse, { fetchProfile: false });
       } catch {
         const fallbackUser = {
           id: `oauth-${Date.now()}`,

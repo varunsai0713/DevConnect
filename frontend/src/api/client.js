@@ -1,7 +1,8 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 
 export async function apiRequest(path, { method = 'GET', body } = {}) {
-  const token = localStorage.getItem('dc_auth_token');
+  const isAuthEndpoint = path.startsWith('/auth/');
+  const token = isAuthEndpoint ? null : localStorage.getItem('dc_auth_token');
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method,
     headers: {
