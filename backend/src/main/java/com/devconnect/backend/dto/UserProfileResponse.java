@@ -15,5 +15,7 @@ public record UserProfileResponse(
         List<String> skills,
         String githubUrl,
         String linkedinUrl,
-        String portfolioUrl) {
+        String portfolioUrl,
+        boolean hasPassword,
+        String authProvider) {
 }

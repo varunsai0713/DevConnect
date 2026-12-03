@@ -94,6 +94,15 @@ const isDevConnectOnPort = (port) => {
   });
 };
 
+const findExistingDevConnectPort = async (startPort = 8080, endPort = 8085) => {
+  for (let port = startPort; port <= endPort; port += 1) {
+    if ((await isPortInUse(port)) && (await isDevConnectOnPort(port))) {
+      return port;
+    }
+  }
+  return null;
+};
+
 const findFreePort = async (startPort) => {
   for (let port = startPort; port < startPort + 20; port += 1) {
     if (!(await isPortInUse(port))) {
@@ -107,14 +116,14 @@ const databaseReady = await tryStartDatabase();
 let backendPort = 8080;
 let reuseExistingBackend = false;
 
-if (await isPortInUse(8080)) {
-  if (await isDevConnectOnPort(8080)) {
-    reuseExistingBackend = true;
-    console.warn('[i] Notice: DevConnect backend is already running on port 8080. Reusing it.\n');
-  } else {
-    backendPort = await findFreePort(8081);
-    console.warn(`[!] Notice: Port 8080 is used by another program on your PC. Starting DevConnect backend on port ${backendPort} instead!\n`);
-  }
+const existingPort = await findExistingDevConnectPort(8080, 8085);
+if (existingPort !== null) {
+  backendPort = existingPort;
+  reuseExistingBackend = true;
+  console.warn(`[i] Notice: DevConnect backend is already running on port ${backendPort}. Reusing it.\n`);
+} else if (await isPortInUse(8080)) {
+  backendPort = await findFreePort(8081);
+  console.warn(`[!] Notice: Port 8080 is used by another program on your PC. Starting DevConnect backend on port ${backendPort} instead!\n`);
 }
 
 backendEnv.SERVER_PORT = String(backendPort);

@@ -10,31 +10,44 @@ import {
   ArrowLeft
 } from 'lucide-react';
 
+import { apiRequest } from '../api/client';
+
 export default function ForgotPasswordPage() {
   const navigate = useNavigate();
-  const [email, setEmail] = useState('alex.mercer@devconnect.io');
+  const [email, setEmail] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const [successMessage, setSuccessMessage] = useState('');
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     setSuccess(false);
+    setSuccessMessage('');
 
+    const trimmedEmail = email.trim();
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      setError('Please provide a valid credentials email format.');
+    if (!emailRegex.test(trimmedEmail)) {
+      setError('Please provide a valid email address.');
       return;
     }
 
     setIsSubmitting(true);
-
-    // Dynamic rotation simulation
-    setTimeout(() => {
-      setIsSubmitting(false);
+    try {
+      const response = await apiRequest('/auth/forgot-password', {
+        method: 'POST',
+        body: { email: trimmedEmail },
+      });
       setSuccess(true);
-    }, 1200);
+      setSuccessMessage(
+        response?.message || 'If an account with that email exists, a password reset link has been sent.'
+      );
+    } catch (err) {
+      setError(err?.message || 'Unable to process password reset request.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -102,7 +115,7 @@ export default function ForgotPasswordPage() {
               {isSubmitting ? (
                 <>
                   <RefreshCw className="w-4 h-4 animate-spin text-white" />
-                  <span>Requesting New Claims Signature Token...</span>
+                  <span>Sending Reset Link...</span>
                 </>
               ) : (
                 <span>Send Reset Link</span>
@@ -113,10 +126,14 @@ export default function ForgotPasswordPage() {
           <div className="p-4 bg-emerald-950/40 border border-emerald-900/60 rounded-xl space-y-3">
             <div className="flex items-center gap-2.5">
               <CheckCircle className="w-5 h-5 text-emerald-400" />
-              <span className="text-xs font-bold text-emerald-300">Outbound Claims Link Dispatched</span>
+              <span className="text-xs font-bold text-emerald-300">Password Reset Email Sent</span>
             </div>
             <p className="text-[11px] text-slate-300 leading-relaxed">
-              An encryption bypass link was triggered and delivered to <span className="font-mono font-bold text-white">{email}</span>. Click this placeholder to access credential updates securely.
+              {successMessage || (
+                <>
+                  If an account exists for <span className="font-mono font-bold text-white">{email}</span>, a password reset link has been sent. The link expires in 15 minutes and can only be used once.
+                </>
+              )}
             </p>
             <div className="pt-2">
               <button
@@ -124,7 +141,7 @@ export default function ForgotPasswordPage() {
                 onClick={() => navigate('/login')}
                 className="w-full bg-slate-950 hover:bg-slate-900 text-xs text-slate-300 hover:text-white border border-slate-850 py-2.5 px-3 rounded-lg font-bold transition"
               >
-                Proceed to Connect Portal
+                Back to Sign In
               </button>
             </div>
           </div>

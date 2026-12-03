@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useDevConnect } from '../context/DevConnectContext';
 import { resizeImageFileToDataUrl } from '../api/client';
+import PasswordSettingsModal from '../components/PasswordSettingsModal';
 import { 
   Shield, 
   Search, 
@@ -32,7 +33,8 @@ import {
   Mail,
   RefreshCw,
   AlertTriangle,
-  Layers
+  Layers,
+  KeyRound
 } from 'lucide-react';
 
 export default function DashboardPage({ insideShell = false }) {
@@ -86,6 +88,7 @@ export default function DashboardPage({ insideShell = false }) {
 
   // Replies states
   const [replyInputMap, setReplyInputMap] = useState({});
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
 
   // Show dropdown menus
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -354,6 +357,14 @@ export default function DashboardPage({ insideShell = false }) {
                     <span>Edit Name &amp; Email</span>
                   </button>
 
+                  <button 
+                    onClick={() => { setShowPasswordModal(true); setShowUserMenu(false); }}
+                    className="w-full flex items-center gap-2 py-2 px-3 text-xs text-indigo-400 hover:text-white hover:bg-slate-900 transition rounded-lg text-left cursor-pointer font-medium"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>{currentUser?.hasPassword === false ? 'Create Password' : 'Change Password'}</span>
+                  </button>
+
                   <Link 
                     to="/profile-setup" 
                     onClick={() => setShowUserMenu(false)}
@@ -382,6 +393,28 @@ export default function DashboardPage({ insideShell = false }) {
 
       {/* Main Grid Workspace Container */}
       <main id="dashboard-workspace" className="relative z-10 max-w-7xl mx-auto px-6 py-8 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {currentUser?.hasPassword === false && (
+          <div className="lg:col-span-12 bg-indigo-950/50 border border-indigo-500/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 shrink-0">
+                <KeyRound className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-xs font-bold text-white">Create a password for your account</h4>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  You signed in with Google. Set a password so you can also sign in with your email and password anytime.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPasswordModal(true)}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg transition cursor-pointer shrink-0 shadow-sm"
+            >
+              Create Password
+            </button>
+          </div>
+        )}
         
         {/* Left Sidebar Layout */}
         <section id="sidebar-left" className="lg:col-span-3 space-y-6">
@@ -421,6 +454,15 @@ export default function DashboardPage({ insideShell = false }) {
               >
                 <Edit3 className="w-3.5 h-3.5 text-indigo-400" />
                 <span>Edit Name &amp; Email</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowPasswordModal(true)}
+                className="mt-2 w-full py-1.5 px-3 bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-indigo-500/50 rounded-lg text-xs font-medium text-slate-300 hover:text-white transition flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
+                <span>{currentUser?.hasPassword === false ? 'Create Password' : 'Change Password'}</span>
               </button>
             </div>
 
@@ -1227,6 +1269,11 @@ export default function DashboardPage({ insideShell = false }) {
           </div>
         </div>
       )}
+
+      <PasswordSettingsModal
+        isOpen={showPasswordModal}
+        onClose={() => setShowPasswordModal(false)}
+      />
 
     </div>
   );

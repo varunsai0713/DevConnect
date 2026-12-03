@@ -2,35 +2,21 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useDevConnect } from '../context/DevConnectContext';
 import OAuthModal from '../components/OAuthModal';
+import GoogleSignInButton from '../components/GoogleSignInButton';
+import GoogleLinkModal from '../components/GoogleLinkModal';
 import { 
   Shield, 
   Eye, 
   EyeOff, 
   RefreshCw, 
   CheckCircle,
-  AlertTriangle,
-  KeyRound,
-  X
+  AlertTriangle
 } from 'lucide-react';
-
-const SAVED_LOGINS_KEY = 'dc_saved_logins';
-const LAST_SAVED_KEY = 'dc_last_saved_login';
-
-const readSavedLogins = () => {
-  try {
-    const raw = localStorage.getItem(SAVED_LOGINS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-};
 
 export default function SignInPage() {
   const navigate = useNavigate();
-  const { loginUser, socialLogin } = useDevConnect();
+  const { loginUser, loginWithGoogle, linkGoogleAccount, socialLogin } = useDevConnect();
 
-  const [savedLogins, setSavedLogins] = useState(() => readSavedLogins());
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [savePassword, setSavePassword] = useState(false);
@@ -39,45 +25,25 @@ export default function SignInPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // Pre-fill last saved credentials if present
+  // Purge legacy plaintext credential entries from localStorage
   useEffect(() => {
     try {
-      const lastRaw = localStorage.getItem(LAST_SAVED_KEY);
-      if (lastRaw) {
-        const last = JSON.parse(lastRaw);
-        if (last?.email && last?.password) {
-          setEmail(last.email);
-          setPassword(last.password);
-          setSavePassword(true);
-        }
-      }
+      localStorage.removeItem('dc_saved_logins');
+      localStorage.removeItem('dc_last_saved_login');
     } catch {
-      // Ignore malformed storage
+      // Ignore storage access errors
     }
   }, []);
 
-  // OAuth modal states
+  // OAuth modal & Google account-linking states
   const [activeOAuthProvider, setActiveOAuthProvider] = useState(null);
   const [isOAuthSubmitting, setIsOAuthSubmitting] = useState(false);
+  const [linkingChallenge, setLinkingChallenge] = useState(null);
+  const [linkError, setLinkError] = useState('');
+  const [isLinkingSubmitting, setIsLinkingSubmitting] = useState(false);
 
   const persistCredentials = async (enteredEmail, enteredPassword) => {
-    const normalized = enteredEmail.trim().toLowerCase();
-    const existing = readSavedLogins().filter(
-      (entry) => entry.email?.toLowerCase() !== normalized
-    );
-    const updated = [
-      { email: enteredEmail.trim(), password: enteredPassword, savedAt: Date.now() },
-      ...existing,
-    ].slice(0, 5);
-
-    localStorage.setItem(SAVED_LOGINS_KEY, JSON.stringify(updated));
-    localStorage.setItem(
-      LAST_SAVED_KEY,
-      JSON.stringify({ email: enteredEmail.trim(), password: enteredPassword })
-    );
-    setSavedLogins(updated);
-
-    // Also notify the browser's native Password Manager if supported
+    // Notify the browser's native Password Manager if supported (never store plaintext passwords in localStorage)
     try {
       if (window.PasswordCredential && navigator.credentials?.store) {
         const cred = new window.PasswordCredential({
@@ -89,34 +55,6 @@ export default function SignInPage() {
     } catch {
       // Browser credential store is optional
     }
-  };
-
-  const removeSavedLogin = (targetEmail) => {
-    const normalized = targetEmail.toLowerCase();
-    const updated = readSavedLogins().filter(
-      (entry) => entry.email?.toLowerCase() !== normalized
-    );
-    localStorage.setItem(SAVED_LOGINS_KEY, JSON.stringify(updated));
-    setSavedLogins(updated);
-
-    try {
-      const lastRaw = localStorage.getItem(LAST_SAVED_KEY);
-      if (lastRaw) {
-        const last = JSON.parse(lastRaw);
-        if (last?.email?.toLowerCase() === normalized) {
-          localStorage.removeItem(LAST_SAVED_KEY);
-        }
-      }
-    } catch {
-      localStorage.removeItem(LAST_SAVED_KEY);
-    }
-  };
-
-  const handleSelectSavedLogin = (entry) => {
-    setEmail(entry.email);
-    setPassword(entry.password);
-    setSavePassword(true);
-    setError('');
   };
 
   // Standard Username/Email & Password Submission
@@ -141,8 +79,6 @@ export default function SignInPage() {
       await loginUser(email, password);
       if (savePassword) {
         await persistCredentials(email, password);
-      } else {
-        removeSavedLogin(email.trim());
       }
       setSuccess('Signed in successfully.');
       setIsSubmitting(false);
@@ -153,10 +89,51 @@ export default function SignInPage() {
     }
   };
 
-  // Open Social / OAuth dialog
+  // Open LinkedIn / GitHub modal
   const handleSocialClick = (provider) => {
     setError('');
+    setSuccess('');
     setActiveOAuthProvider(provider);
+  };
+
+  // Handle verified Google Identity Services ID token
+  const handleGoogleCredential = async (credential) => {
+    setError('');
+    setSuccess('');
+    setIsOAuthSubmitting(true);
+    try {
+      const user = await loginWithGoogle(credential);
+      setIsOAuthSubmitting(false);
+      setSuccess(`Signed in with Google as ${user.email}`);
+      navigate('/dashboard');
+    } catch (err) {
+      setIsOAuthSubmitting(false);
+      if (err?.status === 409 && err?.data?.requiresLinking && err?.data?.linkingToken) {
+        setLinkError('');
+        setLinkingChallenge({
+          email: err.data.email,
+          linkingToken: err.data.linkingToken,
+        });
+        return;
+      }
+      setError(err?.message || 'Failed to sign in with Google.');
+    }
+  };
+
+  const handleConfirmGoogleLink = async (existingPassword) => {
+    if (!linkingChallenge?.linkingToken) return;
+    setLinkError('');
+    setIsLinkingSubmitting(true);
+    try {
+      const user = await linkGoogleAccount(linkingChallenge.linkingToken, existingPassword);
+      setIsLinkingSubmitting(false);
+      setLinkingChallenge(null);
+      setSuccess(`Google account linked for ${user.email}`);
+      navigate('/dashboard');
+    } catch (err) {
+      setIsLinkingSubmitting(false);
+      setLinkError(err?.message || 'Unable to link Google account.');
+    }
   };
 
   // Process Social Authenticate callback
@@ -202,20 +179,14 @@ export default function SignInPage() {
       {/* Main Login Card - Unified Website Theme */}
       <div className="w-full max-w-md mx-auto relative z-10 bg-slate-900/90 border border-slate-800/80 rounded-2xl p-7 sm:p-9 shadow-2xl backdrop-blur-sm">
         
-        {/* Continue with Google */}
-        <button
-          type="button"
-          onClick={() => handleSocialClick('Google')}
-          className="w-full flex items-center justify-center gap-3 py-3 px-4 bg-slate-950 hover:bg-slate-800/80 active:bg-slate-800 text-slate-200 hover:text-white border border-slate-800 rounded-lg text-sm font-medium transition cursor-pointer shadow-xs"
-        >
-          <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
-            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-          </svg>
-          <span>Continue with Google</span>
-        </button>
+        {/* Continue with Google (GIS ID-token account chooser) */}
+        <GoogleSignInButton
+          text="continue_with"
+          label="Continue with Google"
+          disabled={isSubmitting || isOAuthSubmitting}
+          onCredential={handleGoogleCredential}
+          onError={(err) => setError(err?.message || 'Unable to sign in with Google.')}
+        />
 
         {/* Social Provider Icons Row - LinkedIn and GitHub only */}
         <div className="flex items-center justify-center gap-4 mt-4">
@@ -264,49 +235,6 @@ export default function SignInPage() {
           <div className="mb-4 p-3 bg-emerald-950/50 border border-emerald-900/50 text-emerald-400 text-xs rounded-lg flex items-start gap-2 leading-relaxed">
             <CheckCircle className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
             <span>{success}</span>
-          </div>
-        )}
-
-        {/* Saved Accounts Quick-Fill */}
-        {savedLogins.length > 0 && (
-          <div className="mb-4">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 mb-2">
-              <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
-              <span>Saved logins</span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {savedLogins.map((entry) => {
-                const isSelected = email.trim().toLowerCase() === entry.email.toLowerCase();
-                return (
-                  <div
-                    key={entry.email}
-                    className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-md border text-xs transition ${
-                      isSelected
-                        ? 'bg-indigo-600/20 border-indigo-500/60 text-indigo-200'
-                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleSelectSavedLogin(entry)}
-                      className="cursor-pointer truncate max-w-[200px]"
-                      title={`Fill saved credentials for ${entry.email}`}
-                    >
-                      {entry.email}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeSavedLogin(entry.email)}
-                      className="text-slate-500 hover:text-rose-400 p-0.5 rounded cursor-pointer"
-                      aria-label={`Remove saved login for ${entry.email}`}
-                      title="Remove saved login"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
           </div>
         )}
 
@@ -419,13 +347,25 @@ export default function SignInPage() {
 
       </div>
 
-      {/* Interactive OAuth Modal Dialog (Google / LinkedIn / GitHub) */}
+      {/* Interactive OAuth Modal Dialog (LinkedIn / GitHub) */}
       <OAuthModal
         isOpen={!!activeOAuthProvider}
         provider={activeOAuthProvider}
         onClose={() => setActiveOAuthProvider(null)}
         onAuthenticate={handleOAuthAuthenticate}
         isSubmitting={isOAuthSubmitting}
+      />
+
+      <GoogleLinkModal
+        isOpen={!!linkingChallenge}
+        email={linkingChallenge?.email || ''}
+        onConfirmLink={handleConfirmGoogleLink}
+        onClose={() => {
+          setLinkingChallenge(null);
+          setLinkError('');
+        }}
+        isSubmitting={isLinkingSubmitting}
+        error={linkError}
       />
     </div>
   );

@@ -11,9 +11,11 @@ import {
   LogOut, 
   Settings, 
   X,
-  Radio
+  Radio,
+  KeyRound
 } from 'lucide-react';
 import { useDevConnect } from '../context/DevConnectContext';
+import PasswordSettingsModal from './PasswordSettingsModal';
 
 export default function AppShell({ children }) {
   const navigate = useNavigate();
@@ -26,6 +28,7 @@ export default function AppShell({ children }) {
   } = useDevConnect();
 
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
 
   if (!currentUser) {
@@ -147,6 +150,17 @@ export default function AppShell({ children }) {
                   </Link>
 
                   <button
+                    onClick={() => {
+                      setShowUserMenu(false);
+                      setShowPasswordModal(true);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-indigo-300 hover:text-white hover:bg-slate-800/70 rounded-lg transition text-left cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>{currentUser?.hasPassword === false ? 'Create Password' : 'Change Password'}</span>
+                  </button>
+
+                  <button
                     onClick={handleLogout}
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-950/30 rounded-lg transition text-left cursor-pointer"
                   >
@@ -252,6 +266,11 @@ export default function AppShell({ children }) {
           );
         })}
       </nav>
+
+      <PasswordSettingsModal
+        isOpen={showPasswordModal}
+        onClose={() => setShowPasswordModal(false)}
+      />
     </div>
   );
 }

@@ -27,8 +27,15 @@ public class User {
     @Column(nullable = false, unique = true)
     private String email;
 
-    @Column(nullable = false)
+    @Column(nullable = true)
     private String password;
+
+    @Column(name = "google_sub", unique = true)
+    private String googleSub;
+
+    @Builder.Default
+    @Column(name = "auth_provider", nullable = false)
+    private String authProvider = "LOCAL";
 
     @Column(nullable = false)
     private String role; // e.g., ROLE_USER

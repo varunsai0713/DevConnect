@@ -15,6 +15,8 @@ public class JwtResponse {
     private String fullName;
     private String role;
     private String avatar;
+    private boolean hasPassword = true;
+    private String authProvider = "LOCAL";
 
     public JwtResponse(String token, Long id, String username, String email, String fullName, String role) {
         this.token = token;
@@ -23,5 +25,10 @@ public class JwtResponse {
         this.email = email;
         this.fullName = fullName;
         this.role = role;
+    }
+
+    public JwtResponse(String token, Long id, String username, String email, String fullName, String role, String avatar) {
+        this(token, id, username, email, fullName, role);
+        this.avatar = avatar;
     }
 }

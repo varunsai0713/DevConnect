@@ -1,24 +1,32 @@
 package com.devconnect.backend.controller;
 
+import com.devconnect.backend.dto.ChangePasswordRequest;
+import com.devconnect.backend.dto.MessageResponse;
 import com.devconnect.backend.dto.UserProfileRequest;
 import com.devconnect.backend.dto.UserProfileResponse;
 import com.devconnect.backend.model.User;
 import com.devconnect.backend.repository.UserRepository;
+import jakarta.validation.Valid;
 import java.util.List;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/users")
 public class UserController {
 
     private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
 
-    public UserController(UserRepository userRepository) {
+    public UserController(UserRepository userRepository, PasswordEncoder passwordEncoder) {
         this.userRepository = userRepository;
+        this.passwordEncoder = passwordEncoder;
     }
 
     @GetMapping
@@ -46,6 +54,35 @@ public class UserController {
                     return ResponseEntity.ok(toResponse(userRepository.save(user)));
                 })
                 .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    @PostMapping("/me/password")
+    @Transactional
+    public ResponseEntity<MessageResponse> createOrChangePassword(
+            @AuthenticationPrincipal UserDetails principal,
+            @Valid @RequestBody ChangePasswordRequest request) {
+        User user = userRepository.findByUsername(principal.getUsername())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found."));
+
+        boolean hasExistingPassword = user.getPassword() != null && !user.getPassword().isBlank();
+        if (hasExistingPassword && passwordEncoder.matches(request.getNewPassword(), user.getPassword())) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "New password must be different from your current password.");
+        }
+
+        user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+        if (user.getGoogleSub() != null && !user.getGoogleSub().isBlank()) {
+            user.setAuthProvider("LINKED");
+        } else if (user.getAuthProvider() == null || user.getAuthProvider().isBlank()) {
+            user.setAuthProvider("LOCAL");
+        }
+        userRepository.save(user);
+
+        String message = hasExistingPassword
+                ? "Password updated successfully."
+                : "Password created successfully. You can now sign in with email and password as well.";
+        return ResponseEntity.ok(new MessageResponse(message));
     }
 
     @GetMapping("/{id}")
@@ -103,6 +140,8 @@ public class UserController {
                 user.getSkills() == null ? List.of() : user.getSkills(),
                 user.getGithubUrl(),
                 user.getLinkedinUrl(),
-                user.getPortfolioUrl());
+                user.getPortfolioUrl(),
+                user.getPassword() != null && !user.getPassword().isBlank(),
+                user.getAuthProvider() == null ? "LOCAL" : user.getAuthProvider());
     }
 }

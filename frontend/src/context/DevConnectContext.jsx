@@ -61,6 +61,8 @@ const mapApiUser = (user) => {
     avatar: resolvedAvatar,
     bio: user.bio || '',
     skills: user.skills || [],
+    hasPassword: typeof user.hasPassword === 'boolean' ? user.hasPassword : true,
+    authProvider: user.authProvider || 'LOCAL',
     socials: {
       github: user.githubUrl || '',
       linkedin: user.linkedinUrl || '',
@@ -342,7 +344,12 @@ export const DevConnectProvider = ({ children }) => {
             fullName: currentUser.fullName,
             email: currentUser.email,
           }
-        }).catch(() => {});
+        }).catch((err) => {
+          if (err?.status === 401 || err?.status === 403) {
+            localStorage.removeItem('dc_auth_token');
+            setCurrentUser(null);
+          }
+        });
       }
     }
   }, [currentUser?.avatar]);
@@ -421,7 +428,7 @@ export const DevConnectProvider = ({ children }) => {
         setCurrentUser(freshUser);
       })
       .catch((err) => {
-        if (err?.status === 401) {
+        if (err?.status === 401 || err?.status === 403) {
           localStorage.removeItem('dc_auth_token');
           setCurrentUser(null);
         }
@@ -506,7 +513,6 @@ export const DevConnectProvider = ({ children }) => {
 
   const loginUser = async (usernameOrEmail, password) => {
     const trimmedInput = (usernameOrEmail || '').trim();
-    const normalizedInput = trimmedInput.toLowerCase();
 
     try {
       const response = await apiRequest('/auth/signin', {
@@ -516,39 +522,49 @@ export const DevConnectProvider = ({ children }) => {
       return await completeAuthSession(response);
     } catch (apiError) {
       const errMessage = apiError?.message || '';
-      const isInvalidCredentials = /invalid|401|bad credentials/i.test(errMessage);
-
-      // If the user enters a new email that doesn't exist yet, auto-register and sign them in
-      if (isInvalidCredentials && normalizedInput.includes('@')) {
-        const emailPrefix = trimmedInput.split('@')[0] || 'developer';
-        try {
-          const signupResponse = await signupWithUniqueUsername({
-            baseUsername: emailPrefix,
-            fullName: emailPrefix.slice(0, 50),
-            email: normalizedInput.slice(0, 50),
-            password,
-          });
-          return await completeAuthSession(signupResponse, { fetchProfile: false });
-        } catch (signupError) {
-          const signupErrMsg = signupError?.message || '';
-          const signupErrLower = signupErrMsg.toLowerCase();
-          if (signupErrLower.includes('already in use')) {
-            throw new Error('This email is already registered with a different password (or via Google/GitHub/LinkedIn).');
-          }
-          if (signupErrMsg && !/failed to fetch|network|5\d\d/i.test(signupErrMsg)) {
-            throw new Error(signupErrMsg);
-          }
-          // Fall through to offline fallback if backend became unreachable
-        }
-      }
-
-      if (isInvalidCredentials) {
+      if (apiError?.status === 401 || /invalid|401|bad credentials/i.test(errMessage)) {
         throw new Error('Invalid username/email or password.');
+      }
+      if (apiError?.status && apiError.status < 500 && errMessage) {
+        throw new Error(errMessage);
       }
 
       // Do not create a fake local_token session that breaks live WebSocket chat
-      throw new Error('Backend server (port 8080) is offline or still starting up. Please wait a few seconds and try again.');
+      throw new Error('Backend server is offline or still starting up. Please wait a few seconds and try again.');
     }
+  };
+
+  const loginWithGoogle = async (credential) => {
+    const response = await apiRequest('/auth/google', {
+      method: 'POST',
+      body: { credential },
+    });
+    return await completeAuthSession(response);
+  };
+
+  const linkGoogleAccount = async (linkingToken, password) => {
+    const response = await apiRequest('/auth/google/link', {
+      method: 'POST',
+      body: { linkingToken, password },
+    });
+    return await completeAuthSession(response);
+  };
+
+  const updateUserPassword = async ({ newPassword }) => {
+    const response = await apiRequest('/users/me/password', {
+      method: 'POST',
+      body: { newPassword },
+    });
+    setCurrentUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            hasPassword: true,
+            authProvider: prev.authProvider === 'GOOGLE' ? 'LINKED' : prev.authProvider,
+          }
+        : prev
+    );
+    return response;
   };
 
   const socialLogin = async (provider, userDetails = {}) => {
@@ -1145,6 +1161,9 @@ export const DevConnectProvider = ({ children }) => {
       markChannelRead,
       registerUser,
       loginUser,
+      loginWithGoogle,
+      linkGoogleAccount,
+      updateUserPassword,
       socialLogin,
       updateProfileSetup,
       updateAccountProfile,

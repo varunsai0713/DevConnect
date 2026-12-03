@@ -80,6 +80,7 @@ export async function apiRequest(path, { method = 'GET', body } = {}) {
   if (!response.ok) {
     const error = new Error(payload?.message || payload?.error || `Request failed (${response.status})`);
     error.status = response.status;
+    error.data = payload;
     throw error;
   }
 
