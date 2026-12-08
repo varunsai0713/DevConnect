@@ -33,8 +33,10 @@ export default function ActivityPage() {
   const getNotificationIcon = (type) => {
     switch (type) {
       case 'JOIN_REQUEST_RECEIVED':
+      case 'CONNECTION_REQUEST_RECEIVED':
         return <UserPlus className="w-4 h-4 text-amber-400" />;
       case 'JOIN_REQUEST_ACCEPTED':
+      case 'CONNECTION_REQUEST_ACCEPTED':
       case 'WORKSPACE_ADDED':
         return <CheckCircle2 className="w-4 h-4 text-emerald-400" />;
       case 'JOIN_REQUEST_DECLINED':

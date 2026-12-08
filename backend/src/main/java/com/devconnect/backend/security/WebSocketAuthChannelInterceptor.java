@@ -1,6 +1,7 @@
 package com.devconnect.backend.security;
 
 import com.devconnect.backend.service.ChatService;
+import com.devconnect.backend.service.DirectMessageService;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.simp.stomp.StompCommand;
@@ -24,21 +25,26 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
     private static final Pattern CHANNEL_TOPIC_PATTERN = Pattern.compile("^/topic/channels/(\\d+)(/typing)?$");
     private static final Pattern WORKSPACE_PRESENCE_PATTERN = Pattern.compile("^/topic/workspaces/(\\d+)/presence$");
     private static final Pattern CHANNEL_APP_PATTERN = Pattern.compile("^/app/channels/(\\d+)/(send|typing)$");
+    private static final Pattern DM_TOPIC_PATTERN = Pattern.compile("^/topic/dm/(\\d+)(/(typing|read))?$");
+    private static final Pattern DM_APP_PATTERN = Pattern.compile("^/app/dm/(\\d+)/(send|typing)$");
 
     private final JwtUtil jwtUtil;
     private final CustomUserDetailsService userDetailsService;
     private final ChatService chatService;
+    private final DirectMessageService directMessageService;
     private final RateLimiterService rateLimiterService;
 
     public WebSocketAuthChannelInterceptor(
             JwtUtil jwtUtil,
             CustomUserDetailsService userDetailsService,
             ChatService chatService,
+            DirectMessageService directMessageService,
             RateLimiterService rateLimiterService
     ) {
         this.jwtUtil = jwtUtil;
         this.userDetailsService = userDetailsService;
         this.chatService = chatService;
+        this.directMessageService = directMessageService;
         this.rateLimiterService = rateLimiterService;
     }
 
@@ -121,7 +127,17 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             return;
         }
 
-        // 3. User personal error queue: /user/queue/errors or other user-specific destinations
+        // 3. Direct message topic subscribe: /topic/dm/{conversationId} or /topic/dm/{conversationId}/typing
+        Matcher dmTopicMatcher = DM_TOPIC_PATTERN.matcher(destination);
+        if (dmTopicMatcher.matches()) {
+            Long conversationId = Long.parseLong(dmTopicMatcher.group(1));
+            if (!directMessageService.isParticipant(conversationId, username)) {
+                throw new AccessDeniedException("Forbidden: You are not a participant of conversation " + conversationId);
+            }
+            return;
+        }
+
+        // 4. User personal queue: /user/queue/errors, /user/queue/dm
         if (destination.startsWith("/user/")) {
             return;
         }
@@ -150,6 +166,15 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             Long channelId = Long.parseLong(appMatcher.group(1));
             if (!chatService.isUserMemberOfChannelWorkspace(channelId, username)) {
                 throw new AccessDeniedException("Forbidden: You are not a member of the workspace for channel " + channelId);
+            }
+            return;
+        }
+
+        Matcher dmAppMatcher = DM_APP_PATTERN.matcher(destination);
+        if (dmAppMatcher.matches()) {
+            Long conversationId = Long.parseLong(dmAppMatcher.group(1));
+            if (!directMessageService.isParticipant(conversationId, username)) {
+                throw new AccessDeniedException("Forbidden: You are not a participant of conversation " + conversationId);
             }
         }
     }

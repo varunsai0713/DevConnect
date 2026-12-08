@@ -1126,8 +1126,48 @@ export const DevConnectProvider = ({ children }) => {
     }
   };
 
+  const [unreadDmCount, setUnreadDmCount] = useState(0);
+  const [pendingIncomingCount, setPendingIncomingCount] = useState(0);
+
   const unreadActivityCount = activityNotifications.filter(n => !n.read).length;
   const unreadWorkspacesCount = workspaces.reduce((acc, ws) => acc + (ws.totalUnread || 0), 0);
+
+  const refreshUnreadDmCount = async () => {
+    const token = localStorage.getItem('dc_auth_token');
+    if (!isJwtTokenValid(token)) return 0;
+    try {
+      const data = await apiRequest('/messages/unread-count');
+      const count = typeof data?.unreadCount === 'number' ? data.unreadCount : 0;
+      setUnreadDmCount(count);
+      return count;
+    } catch {
+      return 0;
+    }
+  };
+
+  const refreshPendingIncomingCount = async () => {
+    const token = localStorage.getItem('dc_auth_token');
+    if (!isJwtTokenValid(token)) return 0;
+    try {
+      const data = await apiRequest('/connections/requests/incoming');
+      const count = Array.isArray(data) ? data.length : 0;
+      setPendingIncomingCount(count);
+      return count;
+    } catch {
+      return 0;
+    }
+  };
+
+  useEffect(() => {
+    const token = localStorage.getItem('dc_auth_token');
+    if (!currentUser || !isJwtTokenValid(token)) {
+      setUnreadDmCount(0);
+      setPendingIncomingCount(0);
+      return;
+    }
+    refreshUnreadDmCount();
+    refreshPendingIncomingCount();
+  }, [currentUser?.id]);
 
   return (
     <DevConnectContext.Provider value={{
@@ -1143,6 +1183,11 @@ export const DevConnectProvider = ({ children }) => {
       activityNotifications,
       unreadActivityCount,
       unreadWorkspacesCount,
+      unreadDmCount,
+      pendingIncomingCount,
+      setUnreadDmCount,
+      refreshUnreadDmCount,
+      refreshPendingIncomingCount,
       setActiveWorkspaceId,
       setActiveChannelId,
       fetchWorkspaces,

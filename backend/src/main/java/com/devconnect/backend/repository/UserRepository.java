@@ -1,6 +1,8 @@
 package com.devconnect.backend.repository;
 
 import com.devconnect.backend.model.User;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
@@ -17,4 +19,6 @@ public interface UserRepository extends JpaRepository<User, Long> {
     Boolean existsByUsernameIgnoreCase(String username);
     Boolean existsByEmail(String email);
     Boolean existsByGoogleSub(String googleSub);
+    Page<User> findByIdNotAndUsernameContainingIgnoreCaseOrderByUsernameAsc(Long excludedUserId, String username, Pageable pageable);
+    Page<User> findByIdNotOrderByUsernameAsc(Long excludedUserId, Pageable pageable);
 }

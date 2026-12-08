@@ -11,6 +11,8 @@ import ResetPasswordPage from './pages/ResetPasswordPage';
 import VerifyEmailPage from './pages/VerifyEmailPage';
 import CompleteProfilePage from './pages/CompleteProfilePage';
 import DashboardPage from './pages/DashboardPage';
+import PeoplePage from './pages/PeoplePage';
+import MessagesPage from './pages/MessagesPage';
 import WorkspacesPage from './pages/WorkspacesPage';
 import ActivityPage from './pages/ActivityPage';
 
@@ -36,29 +38,45 @@ export default function App() {
           <Route path="/profile-setup" element={<CompleteProfilePage />} />
 
           {/* Teams-style App Shell Logged-In Routes */}
-          <Route 
-            path="/dashboard" 
+          <Route
+            path="/dashboard"
             element={
               <AppShell>
                 <DashboardPage insideShell={true} />
               </AppShell>
-            } 
+            }
           />
-          <Route 
-            path="/workspaces" 
+          <Route
+            path="/people"
+            element={
+              <AppShell>
+                <PeoplePage />
+              </AppShell>
+            }
+          />
+          <Route
+            path="/messages"
+            element={
+              <AppShell>
+                <MessagesPage />
+              </AppShell>
+            }
+          />
+          <Route
+            path="/workspaces"
             element={
               <AppShell>
                 <WorkspacesPage />
               </AppShell>
-            } 
+            }
           />
-          <Route 
-            path="/activity" 
+          <Route
+            path="/activity"
             element={
               <AppShell>
                 <ActivityPage />
               </AppShell>
-            } 
+            }
           />
 
           {/* Redirection Fallbacks */}

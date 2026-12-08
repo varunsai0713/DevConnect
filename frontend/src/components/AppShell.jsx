@@ -12,7 +12,9 @@ import {
   Settings, 
   X,
   Radio,
-  KeyRound
+  KeyRound,
+  Users,
+  MessageSquare
 } from 'lucide-react';
 import { useDevConnect } from '../context/DevConnectContext';
 import PasswordSettingsModal from './PasswordSettingsModal';
@@ -24,7 +26,9 @@ export default function AppShell({ children }) {
     currentUser, 
     logoutUser, 
     unreadActivityCount, 
-    unreadWorkspacesCount 
+    unreadWorkspacesCount,
+    unreadDmCount,
+    pendingIncomingCount
   } = useDevConnect();
 
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -46,6 +50,18 @@ export default function AppShell({ children }) {
       label: 'Feed',
       icon: Radio,
       badge: 0
+    },
+    {
+      to: '/people',
+      label: 'People',
+      icon: Users,
+      badge: pendingIncomingCount
+    },
+    {
+      to: '/messages',
+      label: 'Messages',
+      icon: MessageSquare,
+      badge: unreadDmCount
     },
     {
       to: '/workspaces',

@@ -200,7 +200,7 @@ public class ChatService {
                 .build();
     }
 
-    private String stripHtmlTags(String input) {
+    public static String stripHtmlTags(String input) {
         if (input == null) return "";
         return input.replaceAll("<[^>]*>", "").trim();
     }
