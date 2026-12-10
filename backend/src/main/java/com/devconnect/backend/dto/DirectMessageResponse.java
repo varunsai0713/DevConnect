@@ -5,7 +5,8 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.List;
 
 @Data
 @Builder
@@ -21,6 +22,8 @@ public class DirectMessageResponse {
     private String content;
     private String clientMessageId;
     private boolean read;
-    private LocalDateTime readAt;
-    private LocalDateTime createdAt;
+    private Instant readAt;
+    private Instant createdAt;
+    @Builder.Default
+    private List<DirectMessageAttachmentResponse> attachments = List.of();
 }

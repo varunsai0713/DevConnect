@@ -8,7 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -18,6 +18,8 @@ public interface DirectMessageRepository extends JpaRepository<DirectMessage, Lo
     List<DirectMessage> findByConversationIdOrderByIdDesc(Long conversationId, Pageable pageable);
 
     List<DirectMessage> findByConversationIdAndIdLessThanOrderByIdDesc(Long conversationId, Long beforeId, Pageable pageable);
+
+    List<DirectMessage> findByConversationIdAndIdGreaterThanOrderByIdAsc(Long conversationId, Long afterId, Pageable pageable);
 
     Optional<DirectMessage> findByConversationIdAndSenderIdAndClientMessageId(
             Long conversationId, Long senderId, String clientMessageId);
@@ -35,5 +37,5 @@ public interface DirectMessageRepository extends JpaRepository<DirectMessage, Lo
     int markConversationAsRead(
             @Param("conversationId") Long conversationId,
             @Param("readerId") Long readerId,
-            @Param("readAt") LocalDateTime readAt);
+            @Param("readAt") Instant readAt);
 }

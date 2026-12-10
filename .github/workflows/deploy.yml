@@ -39,6 +39,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v7
 
+      # Backend testing
       - name: Set up Java 17
         uses: actions/setup-java@v6
         with:
@@ -54,6 +55,7 @@ jobs:
             --no-transfer-progress \
             -f backend/pom.xml test
 
+      # Frontend testing
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -65,6 +67,12 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      # Run all messaging tests
+      - name: Run frontend messaging tests
+        working-directory: frontend
+        run: node --test tests/messaging.test.mjs
+
+      # Build React frontend
       - name: Build frontend
         working-directory: frontend
         env:
@@ -78,8 +86,7 @@ jobs:
           npm run build
 
   # ==========================================
-  # JOB 2: TEST GOOGLE CLOUD AUTHENTICATION
-  # Runs manually, without deploying anything
+  # JOB 2: GOOGLE CLOUD AUTHENTICATION TEST
   # ==========================================
   test-google-auth:
     name: Verify Google Cloud Authentication
@@ -127,7 +134,6 @@ jobs:
 
   # ==========================================
   # JOB 3: CONTINUOUS DEPLOYMENT
-  # Requires explicit production approval
   # ==========================================
   deploy:
     name: Deploy to Google Cloud Run
@@ -172,7 +178,6 @@ jobs:
           test -n "$BACKEND_RUNTIME"
           test -n "$FRONTEND_RUNTIME"
 
-      # Google Cloud authentication
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v3
         with:
@@ -186,13 +191,12 @@ jobs:
           version: '>= 363.0.0'
 
       # Docker authentication
-      - name: Configure Docker authentication
+      - name: Configure Docker
         run: |
           gcloud auth configure-docker \
             "${REGION}-docker.pkg.dev" \
             --quiet
 
-      # Protect Google credentials
       - name: Protect Docker build context
         run: |
           touch .dockerignore
@@ -200,10 +204,8 @@ jobs:
           grep -qxF 'gha-creds-*.json' .dockerignore || \
             echo 'gha-creds-*.json' >> .dockerignore
 
-      # ======================================
-      # BACKEND IMAGE
-      # ======================================
-      - name: Build backend Docker image
+      # Build and push backend
+      - name: Build backend image
         run: |
           BACKEND_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/devconnect-backend:${GITHUB_SHA}"
 
@@ -214,13 +216,10 @@ jobs:
           echo "BACKEND_IMAGE=$BACKEND_IMAGE" >> "$GITHUB_ENV"
 
       - name: Push backend image
-        run: |
-          docker push "$BACKEND_IMAGE"
+        run: docker push "$BACKEND_IMAGE"
 
-      # ======================================
-      # FRONTEND BUILD
-      # ======================================
-      - name: Set up Node.js for frontend
+      # Build frontend in deployment job
+      - name: Set up Node.js for deployment
         uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -237,13 +236,10 @@ jobs:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
           VITE_WS_URL: ${{ vars.VITE_WS_URL }}
-        run: |
-          npm run build
+        run: npm run build
 
-      # ======================================
-      # FRONTEND IMAGE
-      # ======================================
-      - name: Build frontend Docker image
+      # Build and push frontend
+      - name: Build frontend image
         run: |
           FRONTEND_IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPOSITORY}/devconnect-frontend:${GITHUB_SHA}"
 
@@ -255,12 +251,9 @@ jobs:
           echo "FRONTEND_IMAGE=$FRONTEND_IMAGE" >> "$GITHUB_ENV"
 
       - name: Push frontend image
-        run: |
-          docker push "$FRONTEND_IMAGE"
+        run: docker push "$FRONTEND_IMAGE"
 
-      # ======================================
-      # DEPLOY BACKEND FIRST
-      # ======================================
+      # Deploy backend
       - name: Deploy backend to Cloud Run
         run: |
           gcloud run deploy "$BACKEND_SERVICE" \
@@ -271,9 +264,7 @@ jobs:
             --service-account "$BACKEND_RUNTIME" \
             --quiet
 
-      # ======================================
-      # DEPLOY FRONTEND
-      # ======================================
+      # Deploy frontend
       - name: Deploy frontend to Cloud Run
         run: |
           gcloud run deploy "$FRONTEND_SERVICE" \
@@ -284,7 +275,6 @@ jobs:
             --service-account "$FRONTEND_RUNTIME" \
             --quiet
 
-      # Deployment summary
       - name: Deployment summary
         run: |
           echo "DevConnect deployment completed."

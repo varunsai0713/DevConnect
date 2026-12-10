@@ -17,6 +17,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -321,11 +322,18 @@ public class PeopleAndDirectMessageIntegrationTest {
                 .andExpect(jsonPath("$[0].unreadCount").value(1));
 
         // 5. Bob retrieves messages and marks conversation as read -> unread count drops to 0 and read=true persisted
-        mockMvc.perform(get("/api/messages/conversations/" + convId + "/messages")
+        MvcResult historyRes = mockMvc.perform(get("/api/messages/conversations/" + convId + "/messages")
                         .header("Authorization", "Bearer " + bobJwt))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
-                .andExpect(jsonPath("$[0].content").value("Hello Bob! Let's collaborate."));
+                .andExpect(jsonPath("$[0].content").value("Hello Bob! Let's collaborate."))
+                .andReturn();
+
+        // Verify ISO-8601 UTC timestamp with trailing 'Z'
+        String createdAtStr = objectMapper.readTree(historyRes.getResponse().getContentAsString())
+                .get(0).get("createdAt").asText();
+        assertTrue(createdAtStr.endsWith("Z"), "createdAt must serialize as ISO-8601 UTC with 'Z', got: " + createdAtStr);
+        assertNotNull(Instant.parse(createdAtStr));
 
         mockMvc.perform(post("/api/messages/conversations/" + convId + "/read")
                         .header("Authorization", "Bearer " + bobJwt))
@@ -337,5 +345,77 @@ public class PeopleAndDirectMessageIntegrationTest {
                         .header("Authorization", "Bearer " + aliceJwt))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].read").value(true));
+    }
+
+    @Test
+    void conversationSwitchingAndMissedMessageDeltaSync_retrievesOnlyMissedMessagesWithoutDuplicates() throws Exception {
+        // Connect Alice <-> Bob AND Alice <-> Charlie
+        long reqBob = objectMapper.readTree(
+                mockMvc.perform(post("/api/connections/requests/" + bob.getId())
+                                .header("Authorization", "Bearer " + aliceJwt))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()).get("id").asLong();
+        mockMvc.perform(post("/api/connections/requests/" + reqBob + "/accept")
+                        .header("Authorization", "Bearer " + bobJwt))
+                .andExpect(status().isOk());
+
+        long reqCharlie = objectMapper.readTree(
+                mockMvc.perform(post("/api/connections/requests/" + charlie.getId())
+                                .header("Authorization", "Bearer " + aliceJwt))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()).get("id").asLong();
+        mockMvc.perform(post("/api/connections/requests/" + reqCharlie + "/accept")
+                        .header("Authorization", "Bearer " + charlieJwt))
+                .andExpect(status().isOk());
+
+        long convAB = objectMapper.readTree(
+                mockMvc.perform(post("/api/messages/conversations/with/" + bob.getId())
+                                .header("Authorization", "Bearer " + aliceJwt))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()).get("id").asLong();
+        long convAC = objectMapper.readTree(
+                mockMvc.perform(post("/api/messages/conversations/with/" + charlie.getId())
+                                .header("Authorization", "Bearer " + aliceJwt))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()).get("id").asLong();
+
+        // Send initial message to Bob, empty conversation for Charlie
+        long firstMsgId = objectMapper.readTree(
+                mockMvc.perform(post("/api/messages/conversations/" + convAB + "/messages")
+                                .header("Authorization", "Bearer " + aliceJwt)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(objectMapper.writeValueAsString(
+                                        DirectMessageRequest.builder().content("Msg 1 for Bob").clientMessageId("sw-1").build())))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString()).get("id").asLong();
+
+        // Switching to Charlie returns empty list cleanly
+        mockMvc.perform(get("/api/messages/conversations/" + convAC + "/messages")
+                        .header("Authorization", "Bearer " + aliceJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+
+        // While Bob is away / switched away, Alice sends two more messages
+        mockMvc.perform(post("/api/messages/conversations/" + convAB + "/messages")
+                        .header("Authorization", "Bearer " + aliceJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                DirectMessageRequest.builder().content("Msg 2 for Bob").clientMessageId("sw-2").build())))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/messages/conversations/" + convAB + "/messages")
+                        .header("Authorization", "Bearer " + aliceJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                DirectMessageRequest.builder().content("Msg 3 for Bob").clientMessageId("sw-3").build())))
+                .andExpect(status().isOk());
+
+        // Switching back / syncing missed messages with ?after=firstMsgId fetches only Msg 2 and Msg 3 in order
+        mockMvc.perform(get("/api/messages/conversations/" + convAB + "/messages")
+                        .param("after", String.valueOf(firstMsgId))
+                        .header("Authorization", "Bearer " + bobJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].content").value("Msg 2 for Bob"))
+                .andExpect(jsonPath("$[1].content").value("Msg 3 for Bob"));
     }
 }

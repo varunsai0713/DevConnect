@@ -14,29 +14,42 @@ import {
   Wifi,
   WifiOff,
   X,
+  Plus,
+  Image as ImageIcon,
+  FileText,
+  Film,
+  Loader2,
+  Download,
 } from 'lucide-react';
-import { apiRequest, isJwtTokenValid } from '../api/client';
+import {
+  apiRequest,
+  isJwtTokenValid,
+  uploadConversationAttachment,
+  downloadAuthenticatedAttachment,
+} from '../api/client';
 import { getWsCandidates } from '../utils/wsClient';
+import {
+  parseUtcTimestamp,
+  formatMessageTime,
+  formatSidebarTime,
+  getLocalDayKey,
+  formatDateSeparator,
+  formatFullTimestamp,
+} from '../utils/dateTime';
+import {
+  IMAGE_EXTENSIONS,
+  VIDEO_EXTENSIONS,
+  getFileExtension,
+  validateFileClientSide,
+  mergeAndSortMessages,
+  previewTextForMessage,
+} from '../utils/messagingHelpers';
 import { useDevConnect } from '../context/DevConnectContext';
 import UserAvatar from '../components/UserAvatar';
+import ErrorBoundary from '../components/ErrorBoundary';
+import AttachmentMessageItem, { formatFileSize } from '../components/AttachmentMessageItem';
 
-function formatShortTime(isoString) {
-  if (!isoString) return '';
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return '';
-  const now = new Date();
-  const isSameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate();
-
-  if (isSameDay) {
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
-  return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-}
-
-export default function MessagesPage() {
+function MessagesWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { currentUser, refreshUnreadDmCount, setUnreadDmCount } = useDevConnect();
 
@@ -44,6 +57,7 @@ export default function MessagesPage() {
   const [connections, setConnections] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [isLoadingConversations, setIsLoadingConversations] = useState(true);
+  const [sidebarError, setSidebarError] = useState('');
 
   const [activeConversationId, setActiveConversationId] = useState(() => {
     const fromUrl = Number(searchParams.get('conversationId'));
@@ -52,27 +66,59 @@ export default function MessagesPage() {
 
   const [messages, setMessages] = useState([]);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
+  const [historyError, setHistoryError] = useState('');
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
 
   const [composerText, setComposerText] = useState('');
+  const [stagedAttachments, setStagedAttachments] = useState([]);
+  const [isAttachMenuOpen, setIsAttachMenuOpen] = useState(false);
+  const [previewModal, setPreviewModal] = useState(null); // { attachment, objectUrl, revokeOnClose }
+
   const [isSending, setIsSending] = useState(false);
   const [error, setError] = useState('');
   const [typingPeerName, setTypingPeerName] = useState('');
-
   const [stompConnected, setStompConnected] = useState(false);
+
   const stompClientRef = useRef(null);
   const activeConvIdRef = useRef(activeConversationId);
+  const searchParamsRef = useRef(searchParams);
+  const messagesRef = useRef(messages);
+  const historyFetchSeqRef = useRef(0);
+  const historyAbortRef = useRef(null);
   const messagesEndRef = useRef(null);
   const skipNextAutoScrollRef = useRef(false);
   const typingTimerRef = useRef(null);
   const lastTypingSentAtRef = useRef(0);
+  const attachMenuContainerRef = useRef(null);
+  const mediaInputRef = useRef(null);
+  const docInputRef = useRef(null);
+  const stagedAttachmentsRef = useRef(stagedAttachments);
+  const pendingSendRef = useRef(null);
 
   activeConvIdRef.current = activeConversationId;
+  searchParamsRef.current = searchParams;
+  messagesRef.current = messages;
+  stagedAttachmentsRef.current = stagedAttachments;
 
   const activeConversation = conversations.find((c) => c.id === activeConversationId) || null;
 
-  const loadSidebarData = useCallback(async () => {
+  // Cleanup preview object URLs when staged attachments unmount
+  useEffect(() => {
+    return () => {
+      for (const item of stagedAttachmentsRef.current) {
+        if (item.localPreviewUrl) {
+          URL.revokeObjectURL(item.localPreviewUrl);
+        }
+        if (typeof item.cancelUpload === 'function') {
+          item.cancelUpload();
+        }
+      }
+    };
+  }, []);
+
+  const loadSidebarData = useCallback(async ({ preserveActive = true } = {}) => {
+    setSidebarError('');
     try {
       const [convList, connList] = await Promise.all([
         apiRequest('/messages/conversations'),
@@ -86,30 +132,33 @@ export default function MessagesPage() {
       setUnreadDmCount(totalUnread);
 
       setActiveConversationId((prevId) => {
-        if (prevId && normalizedConvs.some((c) => c.id === prevId)) {
+        if (preserveActive && prevId && normalizedConvs.some((c) => c.id === prevId)) {
           return prevId;
         }
-        const urlId = Number(searchParams.get('conversationId'));
+        const urlId = Number(searchParamsRef.current.get('conversationId'));
         if (urlId && normalizedConvs.some((c) => c.id === urlId)) {
           return urlId;
+        }
+        if (preserveActive && prevId) {
+          return prevId;
         }
         return normalizedConvs[0]?.id || null;
       });
     } catch (err) {
-      setError(err?.message || 'Unable to load direct conversations.');
+      setSidebarError(err?.message || 'Unable to load direct conversations.');
     } finally {
       setIsLoadingConversations(false);
     }
-  }, [searchParams, setUnreadDmCount]);
+  }, [setUnreadDmCount]);
 
   useEffect(() => {
-    loadSidebarData();
+    loadSidebarData({ preserveActive: false });
   }, [loadSidebarData]);
 
-  // Sync URL conversationId param if user navigates here from PeoplePage
+  // Sync URL query param if navigated here with ?conversationId=...
   useEffect(() => {
     const paramId = Number(searchParams.get('conversationId'));
-    if (Number.isFinite(paramId) && paramId > 0 && paramId !== activeConversationId) {
+    if (Number.isFinite(paramId) && paramId > 0 && paramId !== activeConvIdRef.current) {
       setActiveConversationId(paramId);
     }
   }, [searchParams]);
@@ -134,43 +183,105 @@ export default function MessagesPage() {
     [refreshUnreadDmCount, setUnreadDmCount]
   );
 
-  // Load initial message history when selecting a conversation
-  useEffect(() => {
-    if (!activeConversationId) {
+  const loadConversationHistory = useCallback(
+    async (convId) => {
+      if (!convId) {
+        setMessages([]);
+        setHasMoreOlder(false);
+        setHistoryError('');
+        setIsLoadingMessages(false);
+        return;
+      }
+
+      if (historyAbortRef.current) {
+        historyAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      historyAbortRef.current = controller;
+      const requestSeq = ++historyFetchSeqRef.current;
+
+      setIsLoadingMessages(true);
+      setHistoryError('');
+      setError('');
+      setTypingPeerName('');
       setMessages([]);
       setHasMoreOlder(false);
+
+      try {
+        const data = await apiRequest(
+          `/messages/conversations/${convId}/messages?limit=30`,
+          { signal: controller.signal }
+        );
+        if (requestSeq !== historyFetchSeqRef.current || activeConvIdRef.current !== convId) {
+          return;
+        }
+        const list = Array.isArray(data) ? data : [];
+        skipNextAutoScrollRef.current = false;
+        setMessages(mergeAndSortMessages([], list));
+        setHasMoreOlder(list.length >= 30);
+        markConversationRead(convId);
+      } catch (err) {
+        if (err?.name === 'AbortError' || requestSeq !== historyFetchSeqRef.current) {
+          return;
+        }
+        setHistoryError(err?.message || 'Unable to load conversation messages.');
+      } finally {
+        if (requestSeq === historyFetchSeqRef.current && activeConvIdRef.current === convId) {
+          setIsLoadingMessages(false);
+        }
+      }
+    },
+    [markConversationRead]
+  );
+
+  // Fetch initial history whenever activeConversationId changes
+  useEffect(() => {
+    loadConversationHistory(activeConversationId);
+    return () => {
+      if (historyAbortRef.current) {
+        historyAbortRef.current.abort();
+      }
+    };
+  }, [activeConversationId, loadConversationHistory]);
+
+  // Missed-message delta sync after reconnect / window focus / visibility change
+  const syncMissedMessages = useCallback(async () => {
+    const convId = activeConvIdRef.current;
+    if (!convId || !isJwtTokenValid(localStorage.getItem('dc_auth_token'))) {
       return;
     }
 
-    let cancelled = false;
-    setIsLoadingMessages(true);
-    setError('');
-    setTypingPeerName('');
+    try {
+      const currentList = messagesRef.current || [];
+      let lastServerId = 0;
+      for (const item of currentList) {
+        if (item?.id && item.id > lastServerId) {
+          lastServerId = item.id;
+        }
+      }
 
-    apiRequest(`/messages/conversations/${activeConversationId}/messages?limit=30`)
-      .then((data) => {
-        if (cancelled) return;
-        const list = Array.isArray(data) ? data : [];
+      const endpoint = lastServerId > 0
+        ? `/messages/conversations/${convId}/messages?after=${lastServerId}&limit=50`
+        : `/messages/conversations/${convId}/messages?limit=30`;
+
+      const missed = await apiRequest(endpoint);
+      if (activeConvIdRef.current !== convId) return;
+
+      const list = Array.isArray(missed) ? missed : [];
+      if (list.length > 0) {
         skipNextAutoScrollRef.current = false;
-        setMessages(list);
-        setHasMoreOlder(list.length >= 30);
-        markConversationRead(activeConversationId);
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err?.message || 'Unable to load conversation messages.');
+        setMessages((prev) => mergeAndSortMessages(prev, list));
+        const hasIncomingFromPeer = list.some(
+          (m) => String(m.senderId) !== String(currentUser?.id)
+        );
+        if (hasIncomingFromPeer) {
+          markConversationRead(convId);
         }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsLoadingMessages(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeConversationId, markConversationRead]);
+      }
+    } catch {
+      // Non-fatal sync attempt
+    }
+  }, [currentUser?.id, markConversationRead]);
 
   // Auto-scroll to newest message
   useEffect(() => {
@@ -189,12 +300,8 @@ export default function MessagesPage() {
       const isFromSelf = String(incoming.senderId) === String(currentUser?.id);
 
       if (isActive) {
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === incoming.id || m.clientMessageId === incoming.clientMessageId)) {
-            return prev;
-          }
-          return [...prev, incoming];
-        });
+        skipNextAutoScrollRef.current = false;
+        setMessages((prev) => mergeAndSortMessages(prev, [incoming]));
         if (!isFromSelf) {
           markConversationRead(incoming.conversationId);
         }
@@ -203,24 +310,23 @@ export default function MessagesPage() {
       setConversations((prev) => {
         const exists = prev.some((c) => c.id === incoming.conversationId);
         if (!exists) {
-          loadSidebarData();
+          loadSidebarData({ preserveActive: true });
           return prev;
         }
         const updated = prev.map((c) => {
           if (c.id !== incoming.conversationId) return c;
-          const nextUnread =
-            isActive || isFromSelf ? 0 : (c.unreadCount || 0) + 1;
+          const nextUnread = isActive || isFromSelf ? 0 : (c.unreadCount || 0) + 1;
           return {
             ...c,
-            lastMessagePreview: incoming.content,
+            lastMessagePreview: previewTextForMessage(incoming),
             lastMessageAt: incoming.createdAt,
             lastMessageSenderId: incoming.senderId,
             unreadCount: nextUnread,
           };
         });
         updated.sort((a, b) => {
-          const ta = new Date(a.lastMessageAt || a.createdAt || 0).getTime();
-          const tb = new Date(b.lastMessageAt || b.createdAt || 0).getTime();
+          const ta = parseUtcTimestamp(a.lastMessageAt || a.createdAt)?.getTime() ?? 0;
+          const tb = parseUtcTimestamp(b.lastMessageAt || b.createdAt)?.getTime() ?? 0;
           return tb - ta;
         });
         const totalUnread = updated.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
@@ -231,10 +337,22 @@ export default function MessagesPage() {
     [currentUser?.id, loadSidebarData, markConversationRead, setUnreadDmCount]
   );
 
-  // STOMP WebSocket connection lifecycle
+  // Store callbacks in refs so STOMP WebSocket client stays rock-solid across conversation switches
+  const callbacksRef = useRef({
+    appendMessageAndUpdateSidebar,
+    loadSidebarData,
+    syncMissedMessages,
+  });
+  callbacksRef.current = {
+    appendMessageAndUpdateSidebar,
+    loadSidebarData,
+    syncMissedMessages,
+  };
+
+  // Persistent STOMP WebSocket connection tied strictly to authenticated user lifecycle
   useEffect(() => {
     const token = localStorage.getItem('dc_auth_token');
-    if (!isJwtTokenValid(token)) {
+    if (!currentUser?.id || !isJwtTokenValid(token)) {
       setStompConnected(false);
       return;
     }
@@ -250,7 +368,11 @@ export default function MessagesPage() {
         if (!isJwtTokenValid(latestToken)) {
           stopped = true;
           setStompConnected(false);
-          client.deactivate();
+          try {
+            client.deactivate();
+          } catch {
+            // Ignore cleanup failure
+          }
           return;
         }
         client.brokerURL = wsCandidates[attemptIndex % wsCandidates.length];
@@ -261,27 +383,37 @@ export default function MessagesPage() {
       },
       heartbeatIncoming: 10000,
       heartbeatOutgoing: 10000,
-      reconnectDelay: 3000,
+      reconnectDelay: 2500,
       onConnect: () => {
+        if (stopped) return;
         setStompConnected(true);
-        client.subscribe('/user/queue/dm', (frame) => {
-          try {
-            const msg = JSON.parse(frame.body);
-            appendMessageAndUpdateSidebar(msg);
-          } catch {
-            // Ignore malformed frame
-          }
-        });
-        client.subscribe('/user/queue/errors', (frame) => {
-          try {
-            const errData = JSON.parse(frame.body);
-            setError(errData?.message || 'Real-time message rejected.');
-          } catch {
-            setError(frame.body || 'Real-time message rejected.');
-          }
-        });
+        try {
+          client.subscribe('/user/queue/dm', (frame) => {
+            try {
+              const msg = JSON.parse(frame.body);
+              callbacksRef.current.appendMessageAndUpdateSidebar(msg);
+            } catch {
+              // Ignore malformed frame
+            }
+          });
+          client.subscribe('/user/queue/errors', (frame) => {
+            try {
+              const errData = JSON.parse(frame.body);
+              setError(errData?.message || 'Real-time message rejected.');
+            } catch {
+              setError(frame.body || 'Real-time message rejected.');
+            }
+          });
+        } catch {
+          // Guarded against transient disconnect during connect callback
+        }
+        // Reconcile any messages received while disconnected / switching
+        callbacksRef.current.loadSidebarData({ preserveActive: true });
+        callbacksRef.current.syncMissedMessages();
       },
-      onDisconnect: () => setStompConnected(false),
+      onDisconnect: () => {
+        setStompConnected(false);
+      },
       onWebSocketClose: () => {
         if (!stopped) setStompConnected(false);
       },
@@ -290,7 +422,11 @@ export default function MessagesPage() {
         if (/invalid or missing jwt|jwt|expired|unauthenticated/i.test(msg)) {
           stopped = true;
           setStompConnected(false);
-          client.deactivate();
+          try {
+            client.deactivate();
+          } catch {
+            // Ignore
+          }
         }
       },
     });
@@ -300,64 +436,153 @@ export default function MessagesPage() {
 
     return () => {
       stopped = true;
-      client.deactivate();
+      setStompConnected(false);
+      if (stompClientRef.current === client) {
+        stompClientRef.current = null;
+      }
+      try {
+        client.deactivate();
+      } catch {
+        // Ignore teardown error
+      }
     };
-  }, [currentUser?.id, appendMessageAndUpdateSidebar]);
+  }, [currentUser?.id]);
 
-  // Active conversation WebSocket subscriptions (typing + read receipts + direct topic)
+  // Active conversation STOMP subscriptions (guarded against transient disconnects)
   useEffect(() => {
     const client = stompClientRef.current;
-    if (!client || !stompConnected || !activeConversationId) return;
+    if (!client || !stompConnected || !client.connected || !activeConversationId) {
+      return;
+    }
 
-    const msgSub = client.subscribe(`/topic/dm/${activeConversationId}`, (frame) => {
-      try {
-        const msg = JSON.parse(frame.body);
-        appendMessageAndUpdateSidebar(msg);
-      } catch {
-        // Ignore parse failure
-      }
-    });
+    const subscriptions = [];
+    try {
+      subscriptions.push(
+        client.subscribe(`/topic/dm/${activeConversationId}`, (frame) => {
+          try {
+            const msg = JSON.parse(frame.body);
+            callbacksRef.current.appendMessageAndUpdateSidebar(msg);
+          } catch {
+            // Ignore parse failure
+          }
+        })
+      );
 
-    const typingSub = client.subscribe(`/topic/dm/${activeConversationId}/typing`, (frame) => {
-      try {
-        const event = JSON.parse(frame.body);
-        if (String(event?.userId) === String(currentUser?.id)) return;
-        if (event?.typing) {
-          setTypingPeerName(event.fullName || event.username || 'User');
-          clearTimeout(typingTimerRef.current);
-          typingTimerRef.current = setTimeout(() => setTypingPeerName(''), 3000);
-        } else {
-          setTypingPeerName('');
-        }
-      } catch {
-        // Ignore
-      }
-    });
+      subscriptions.push(
+        client.subscribe(`/topic/dm/${activeConversationId}/typing`, (frame) => {
+          try {
+            const event = JSON.parse(frame.body);
+            if (String(event?.userId) === String(currentUser?.id)) return;
+            if (event?.typing) {
+              setTypingPeerName(event.fullName || event.username || 'User');
+              clearTimeout(typingTimerRef.current);
+              typingTimerRef.current = setTimeout(() => setTypingPeerName(''), 3000);
+            } else {
+              setTypingPeerName('');
+            }
+          } catch {
+            // Ignore
+          }
+        })
+      );
 
-    const readSub = client.subscribe(`/topic/dm/${activeConversationId}/read`, (frame) => {
-      try {
-        const evt = JSON.parse(frame.body);
-        if (evt?.readerUsername && evt.readerUsername !== currentUser?.username) {
-          setMessages((prev) =>
-            prev.map((m) =>
-              String(m.senderId) === String(currentUser?.id) ? { ...m, read: true } : m
-            )
-          );
-        }
-      } catch {
-        // Ignore
-      }
-    });
+      subscriptions.push(
+        client.subscribe(`/topic/dm/${activeConversationId}/read`, (frame) => {
+          try {
+            const evt = JSON.parse(frame.body);
+            if (evt?.readerUsername && evt.readerUsername !== currentUser?.username) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  String(m.senderId) === String(currentUser?.id) ? { ...m, read: true } : m
+                )
+              );
+            }
+          } catch {
+            // Ignore
+          }
+        })
+      );
+    } catch {
+      // If STOMP disconnected right as effect ran, reconnect handler will resubscribe cleanly
+    }
 
     return () => {
-      msgSub.unsubscribe();
-      typingSub.unsubscribe();
-      readSub.unsubscribe();
+      for (const sub of subscriptions) {
+        try {
+          if (client.connected) {
+            sub.unsubscribe();
+          }
+        } catch {
+          // Safely ignore unsubscribe on closing connection
+        }
+      }
       clearTimeout(typingTimerRef.current);
     };
-  }, [stompConnected, activeConversationId, currentUser?.id, currentUser?.username, appendMessageAndUpdateSidebar]);
+  }, [stompConnected, activeConversationId, currentUser?.id, currentUser?.username]);
+
+  // Handle browser visibility, focus, and network online recovery without refreshing page
+  useEffect(() => {
+    const handleSync = () => {
+      if (document.visibilityState === 'visible') {
+        callbacksRef.current.loadSidebarData({ preserveActive: true });
+        callbacksRef.current.syncMissedMessages();
+      }
+    };
+
+    window.addEventListener('focus', handleSync);
+    window.addEventListener('online', handleSync);
+    document.addEventListener('visibilitychange', handleSync);
+
+    return () => {
+      window.removeEventListener('focus', handleSync);
+      window.removeEventListener('online', handleSync);
+      document.removeEventListener('visibilitychange', handleSync);
+    };
+  }, []);
+
+  // Attachment menu close on Escape and click-outside
+  useEffect(() => {
+    if (!isAttachMenuOpen) return;
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setIsAttachMenuOpen(false);
+      }
+    };
+    const handleClickOutside = (e) => {
+      if (
+        attachMenuContainerRef.current &&
+        !attachMenuContainerRef.current.contains(e.target)
+      ) {
+        setIsAttachMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [isAttachMenuOpen]);
+
+  const clearStagedAttachmentsForSwitch = useCallback(() => {
+    for (const item of stagedAttachmentsRef.current) {
+      if (typeof item.cancelUpload === 'function') {
+        item.cancelUpload();
+      }
+      if (item.localPreviewUrl) {
+        URL.revokeObjectURL(item.localPreviewUrl);
+      }
+    }
+    setStagedAttachments([]);
+    setIsAttachMenuOpen(false);
+    pendingSendRef.current = null;
+  }, []);
 
   const handleSelectConversation = (convId) => {
+    if (convId === activeConversationId) return;
+    clearStagedAttachmentsForSwitch();
     setActiveConversationId(convId);
     setSearchParams({ conversationId: String(convId) });
   };
@@ -368,7 +593,7 @@ export default function MessagesPage() {
       const conv = await apiRequest(`/messages/conversations/with/${targetUserId}`, {
         method: 'POST',
       });
-      await loadSidebarData();
+      await loadSidebarData({ preserveActive: true });
       handleSelectConversation(conv.id);
     } catch (err) {
       setError(err?.message || 'Unable to start conversation.');
@@ -377,7 +602,8 @@ export default function MessagesPage() {
 
   const handleLoadOlderMessages = async () => {
     if (!activeConversationId || messages.length === 0 || isLoadingOlder) return;
-    const oldestId = messages[0].id;
+    const oldestId = messages[0]?.id;
+    if (!oldestId) return;
     setIsLoadingOlder(true);
     try {
       const older = await apiRequest(
@@ -385,11 +611,7 @@ export default function MessagesPage() {
       );
       const list = Array.isArray(older) ? older : [];
       skipNextAutoScrollRef.current = true;
-      setMessages((prev) => {
-        const existingIds = new Set(prev.map((m) => m.id));
-        const uniqueOlder = list.filter((m) => !existingIds.has(m.id));
-        return [...uniqueOlder, ...prev];
-      });
+      setMessages((prev) => mergeAndSortMessages(list, prev));
       setHasMoreOlder(list.length >= 30);
     } catch (err) {
       setError(err?.message || 'Unable to load older messages.');
@@ -403,56 +625,230 @@ export default function MessagesPage() {
     const now = Date.now();
     if (
       stompConnected &&
-      stompClientRef.current &&
+      stompClientRef.current?.connected &&
       activeConversationId &&
       now - lastTypingSentAtRef.current > 1500
     ) {
       lastTypingSentAtRef.current = now;
-      stompClientRef.current.publish({
-        destination: `/app/dm/${activeConversationId}/typing`,
-        body: JSON.stringify({ typing: value.trim().length > 0 }),
+      try {
+        stompClientRef.current.publish({
+          destination: `/app/dm/${activeConversationId}/typing`,
+          body: JSON.stringify({ typing: value.trim().length > 0 }),
+        });
+      } catch {
+        // Ignore transient STOMP error
+      }
+    }
+  };
+
+  const startAttachmentUpload = useCallback(async (convId, localId, file) => {
+    let cancelFn = null;
+    try {
+      const uploaded = await uploadConversationAttachment(convId, file, {
+        onCancelReady: (abortFn) => {
+          cancelFn = abortFn;
+          setStagedAttachments((prev) =>
+            prev.map((item) =>
+              item.localId === localId ? { ...item, cancelUpload: abortFn } : item
+            )
+          );
+        },
+        onProgress: (percent) => {
+          setStagedAttachments((prev) =>
+            prev.map((item) =>
+              item.localId === localId ? { ...item, progress: percent } : item
+            )
+          );
+        },
       });
+
+      setStagedAttachments((prev) =>
+        prev.map((item) =>
+          item.localId === localId
+            ? {
+                ...item,
+                status: 'uploaded',
+                progress: 100,
+                attachment: uploaded,
+                cancelUpload: null,
+                error: '',
+              }
+            : item
+        )
+      );
+    } catch (err) {
+      if (err?.aborted) {
+        return;
+      }
+      setStagedAttachments((prev) =>
+        prev.map((item) =>
+          item.localId === localId
+            ? {
+                ...item,
+                status: 'error',
+                progress: 0,
+                cancelUpload: cancelFn ? null : item.cancelUpload,
+                error: err?.message || 'Upload failed.',
+              }
+            : item
+        )
+      );
+    }
+  }, []);
+
+  const handleFilesSelected = (fileList) => {
+    setIsAttachMenuOpen(false);
+    if (!activeConversationId || !fileList || fileList.length === 0) return;
+
+    const files = Array.from(fileList);
+    setError('');
+
+    const availableSlots = Math.max(0, 10 - stagedAttachmentsRef.current.length);
+    const chosenFiles = files.slice(0, availableSlots);
+    if (files.length > availableSlots) {
+      setError('You can attach up to 10 files per message.');
+    }
+
+    const convId = activeConversationId;
+    for (const file of chosenFiles) {
+      const localId = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const validationError = validateFileClientSide(file);
+      const ext = getFileExtension(file.name);
+      const isMedia = IMAGE_EXTENSIONS.has(ext) || VIDEO_EXTENSIONS.has(ext);
+      const localPreviewUrl =
+        !validationError && isMedia ? URL.createObjectURL(file) : '';
+
+      const newItem = {
+        localId,
+        file,
+        name: file.name,
+        extension: ext,
+        size: file.size,
+        isImage: IMAGE_EXTENSIONS.has(ext),
+        isVideo: VIDEO_EXTENSIONS.has(ext),
+        localPreviewUrl,
+        status: validationError ? 'error' : 'uploading',
+        progress: 0,
+        attachment: null,
+        cancelUpload: null,
+        error: validationError,
+      };
+
+      setStagedAttachments((prev) => [...prev, newItem]);
+      if (!validationError) {
+        startAttachmentUpload(convId, localId, file);
+      }
+    }
+  };
+
+  const handleRemoveStagedAttachment = async (item) => {
+    if (!item) return;
+    if (item.status === 'uploading' && typeof item.cancelUpload === 'function') {
+      item.cancelUpload();
+    }
+    if (item.localPreviewUrl) {
+      URL.revokeObjectURL(item.localPreviewUrl);
+    }
+    setStagedAttachments((prev) => prev.filter((x) => x.localId !== item.localId));
+
+    if (item.status === 'uploaded' && item.attachment?.id && activeConversationId) {
+      try {
+        await apiRequest(
+          `/messages/conversations/${activeConversationId}/attachments/${item.attachment.id}`,
+          { method: 'DELETE' }
+        );
+      } catch {
+        // Best-effort cleanup of unattached server object
+      }
     }
   };
 
   const handleSendMessage = async (e) => {
     e.preventDefault();
+    if (!activeConversationId || isSending) return;
+
+    const hasUploading = stagedAttachments.some((a) => a.status === 'uploading');
+    if (hasUploading) {
+      setError('Please wait for attachments to finish uploading or cancel them.');
+      return;
+    }
+    const hasFailed = stagedAttachments.some((a) => a.status === 'error');
+    if (hasFailed) {
+      setError('Remove failed attachments before sending.');
+      return;
+    }
+
+    const uploadedAttachments = stagedAttachments.filter(
+      (a) => a.status === 'uploaded' && a.attachment?.id
+    );
+    const attachmentIds = uploadedAttachments.map((a) => a.attachment.id);
     const content = composerText.trim();
-    if (!content || !activeConversationId || isSending) return;
 
-    const clientMessageId = `dm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-    setComposerText('');
+    if (!content && attachmentIds.length === 0) return;
+
+    const signature = `${activeConversationId}|${content}|${attachmentIds.join(',')}`;
+    let clientMessageId;
+    if (pendingSendRef.current?.signature === signature) {
+      clientMessageId = pendingSendRef.current.clientMessageId;
+    } else {
+      clientMessageId = `dm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      pendingSendRef.current = { signature, clientMessageId };
+    }
+
     setError('');
+    setIsSending(true);
 
-    if (stompConnected && stompClientRef.current) {
+    const finishSuccess = () => {
+      pendingSendRef.current = null;
+      setComposerText('');
+      for (const item of stagedAttachments) {
+        if (item.localPreviewUrl) {
+          URL.revokeObjectURL(item.localPreviewUrl);
+        }
+      }
+      setStagedAttachments([]);
+      if (mediaInputRef.current) mediaInputRef.current.value = '';
+      if (docInputRef.current) docInputRef.current.value = '';
+    };
+
+    // Always use REST when sending attachments OR when STOMP is disconnected so confirmation is deterministic
+    if (attachmentIds.length === 0 && stompConnected && stompClientRef.current?.connected) {
       try {
         stompClientRef.current.publish({
           destination: `/app/dm/${activeConversationId}/send`,
-          body: JSON.stringify({ content, clientMessageId }),
+          body: JSON.stringify({ content, clientMessageId, attachmentIds: [] }),
         });
         stompClientRef.current.publish({
           destination: `/app/dm/${activeConversationId}/typing`,
           body: JSON.stringify({ typing: false }),
         });
+        finishSuccess();
+        setIsSending(false);
         return;
       } catch {
-        // Fall back to REST below
+        // Fall through cleanly to REST send
       }
     }
 
-    setIsSending(true);
     try {
       const saved = await apiRequest(`/messages/conversations/${activeConversationId}/messages`, {
         method: 'POST',
-        body: { content, clientMessageId },
+        body: { content, clientMessageId, attachmentIds },
       });
+      finishSuccess();
       appendMessageAndUpdateSidebar(saved);
     } catch (err) {
-      setComposerText(content);
       setError(err?.message || 'Failed to send message. Check your connection and try again.');
     } finally {
       setIsSending(false);
     }
+  };
+
+  const closePreviewModal = () => {
+    if (previewModal?.revokeOnClose && previewModal?.objectUrl) {
+      URL.revokeObjectURL(previewModal.objectUrl);
+    }
+    setPreviewModal(null);
   };
 
   const normalizedSearch = searchTerm.trim().toLowerCase();
@@ -473,6 +869,13 @@ export default function MessagesPage() {
         (conn.fullName || '').toLowerCase().includes(normalizedSearch) ||
         (conn.username || '').toLowerCase().includes(normalizedSearch))
   );
+
+  const hasUploadingAttachment = stagedAttachments.some((a) => a.status === 'uploading');
+  const hasUploadedAttachment = stagedAttachments.some((a) => a.status === 'uploaded');
+  const canSubmitComposer =
+    !isSending &&
+    !hasUploadingAttachment &&
+    (composerText.trim().length > 0 || hasUploadedAttachment);
 
   return (
     <div className="flex-1 flex flex-col md:flex-row h-[calc(100vh-3.5rem)] overflow-hidden bg-[#020617]">
@@ -521,6 +924,19 @@ export default function MessagesPage() {
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
+          {sidebarError && (
+            <div className="m-2 p-2.5 rounded-lg bg-rose-950/50 border border-rose-900/50 text-rose-300 text-xs flex items-center justify-between gap-2">
+              <span className="truncate">{sidebarError}</span>
+              <button
+                type="button"
+                onClick={() => loadSidebarData({ preserveActive: true })}
+                className="px-2 py-1 rounded bg-rose-900/50 hover:bg-rose-800 text-[11px] font-semibold shrink-0 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {isLoadingConversations ? (
             <div className="p-6 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
               <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-400" />
@@ -547,7 +963,7 @@ export default function MessagesPage() {
                 const isSelected = conv.id === activeConversationId;
                 return (
                   <button
-                    key={conv.id}
+                    key={`conv-${conv.id}`}
                     type="button"
                     onClick={() => handleSelectConversation(conv.id)}
                     className={`w-full p-3 rounded-xl flex items-start gap-3 text-left transition cursor-pointer ${
@@ -565,14 +981,17 @@ export default function MessagesPage() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-white truncate">
-                          {conv.peer?.fullName || conv.peer?.username}
+                          {conv.peer?.fullName || conv.peer?.username || 'Developer'}
                         </span>
-                        <span className="text-[10px] text-slate-500 shrink-0">
-                          {formatShortTime(conv.lastMessageAt || conv.createdAt)}
+                        <span
+                          className="text-[10px] text-slate-500 shrink-0"
+                          title={formatFullTimestamp(conv.lastMessageAt || conv.createdAt)}
+                        >
+                          {formatSidebarTime(conv.lastMessageAt || conv.createdAt)}
                         </span>
                       </div>
                       <p className="text-[10px] font-mono text-indigo-400 truncate">
-                        @{conv.peer?.username}
+                        @{conv.peer?.username || 'user'}
                       </p>
                       <div className="flex items-center justify-between gap-2 mt-1">
                         <p className="text-[11px] text-slate-400 truncate">
@@ -596,7 +1015,7 @@ export default function MessagesPage() {
                   </p>
                   {connectionsWithoutConv.map((conn) => (
                     <button
-                      key={conn.id}
+                      key={`conn-${conn.id}`}
                       type="button"
                       onClick={() => handleStartConversationWithConnection(conn.id)}
                       className="w-full p-2.5 rounded-xl flex items-center gap-3 text-left hover:bg-slate-900/90 transition cursor-pointer"
@@ -633,7 +1052,7 @@ export default function MessagesPage() {
           activeConversationId ? 'flex' : 'hidden md:flex'
         } flex-1 flex-col h-full bg-[#020617] min-w-0`}
       >
-        {!activeConversation ? (
+        {!activeConversationId ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
             <div className="w-14 h-14 rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400 mb-4">
               <MessageSquare className="w-7 h-7" />
@@ -651,6 +1070,7 @@ export default function MessagesPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    clearStagedAttachmentsForSwitch();
                     setActiveConversationId(null);
                     setSearchParams({});
                   }}
@@ -660,17 +1080,21 @@ export default function MessagesPage() {
                   <ArrowLeft className="w-4 h-4" />
                 </button>
                 <UserAvatar
-                  src={activeConversation.peer?.avatar}
-                  name={activeConversation.peer?.fullName}
-                  username={activeConversation.peer?.username}
+                  src={activeConversation?.peer?.avatar}
+                  name={activeConversation?.peer?.fullName}
+                  username={activeConversation?.peer?.username}
                   sizeClass="w-10 h-10"
                 />
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold text-white truncate">
-                    {activeConversation.peer?.fullName || activeConversation.peer?.username}
+                    {activeConversation?.peer?.fullName ||
+                      activeConversation?.peer?.username ||
+                      'Direct Conversation'}
                   </h2>
                   <p className="text-[11px] font-mono text-indigo-400 truncate">
-                    @{activeConversation.peer?.username}
+                    {activeConversation?.peer?.username
+                      ? `@${activeConversation.peer.username}`
+                      : 'Loading participant...'}
                     {typingPeerName && (
                       <span className="ml-2 text-emerald-400 font-sans italic">typing...</span>
                     )}
@@ -692,7 +1116,7 @@ export default function MessagesPage() {
                     </>
                   ) : (
                     <>
-                      <WifiOff className="w-3 h-3" /> REST Fallback
+                      <WifiOff className="w-3 h-3" /> Syncing
                     </>
                   )}
                 </span>
@@ -700,15 +1124,15 @@ export default function MessagesPage() {
             </header>
 
             {error && (
-              <div className="mx-4 mt-3 p-3 bg-rose-950/50 border border-rose-900/50 text-rose-300 text-xs rounded-xl flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+              <div className="mx-4 mt-3 p-3 bg-rose-950/50 border border-rose-900/50 text-rose-300 text-xs rounded-xl flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2 min-w-0">
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                  <span>{error}</span>
+                  <span className="break-words">{error}</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setError('')}
-                  className="text-rose-400 hover:text-white cursor-pointer"
+                  className="text-rose-400 hover:text-white cursor-pointer shrink-0"
                   aria-label="Dismiss"
                 >
                   <X className="w-4 h-4" />
@@ -734,82 +1158,362 @@ export default function MessagesPage() {
               {isLoadingMessages ? (
                 <div className="py-12 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
                   <RefreshCw className="w-4 h-4 animate-spin text-indigo-400" />
-                  <span>Loading messages...</span>
+                  <span>Loading conversation...</span>
+                </div>
+              ) : historyError ? (
+                <div className="py-12 text-center space-y-3">
+                  <AlertTriangle className="w-8 h-8 text-rose-400 mx-auto" />
+                  <p className="text-xs font-semibold text-rose-300">{historyError}</p>
+                  <button
+                    type="button"
+                    onClick={() => loadConversationHistory(activeConversationId)}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Retry Loading Messages</span>
+                  </button>
                 </div>
               ) : messages.length === 0 ? (
                 <div className="py-12 text-center space-y-2">
                   <p className="text-xs font-semibold text-slate-300">
-                    Start of your private conversation with {activeConversation.peer?.fullName}
+                    Start of your private conversation with{' '}
+                    {activeConversation?.peer?.fullName || activeConversation?.peer?.username || 'this developer'}
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Messages are private between you and @{activeConversation.peer?.username}.
+                    Messages and shared attachments are private to this conversation.
                   </p>
                 </div>
               ) : (
-                messages.map((msg) => {
+                messages.map((msg, idx) => {
                   const isOwn = String(msg.senderId) === String(currentUser?.id);
+                  const currentDayKey = getLocalDayKey(msg.createdAt);
+                  const prevDayKey = idx > 0 ? getLocalDayKey(messages[idx - 1]?.createdAt) : '';
+                  const showDaySeparator = currentDayKey && currentDayKey !== prevDayKey;
+                  const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+
                   return (
-                    <div
-                      key={msg.id || msg.clientMessageId}
-                      className={`flex ${isOwn ? 'justify-end' : 'justify-start'}`}
-                    >
-                      <div
-                        className={`max-w-[78%] sm:max-w-[68%] rounded-2xl px-4 py-2.5 shadow-sm ${
-                          isOwn
-                            ? 'bg-indigo-600 text-white rounded-br-sm'
-                            : 'bg-slate-900 border border-slate-800 text-slate-100 rounded-bl-sm'
-                        }`}
-                      >
-                        <p className="text-xs sm:text-sm whitespace-pre-wrap break-words leading-relaxed">
-                          {msg.content}
-                        </p>
+                    <React.Fragment key={`msg-${msg.id || msg.clientMessageId || idx}`}>
+                      {showDaySeparator && (
+                        <div className="flex items-center justify-center my-3">
+                          <span className="px-3 py-1 rounded-full bg-slate-900/90 border border-slate-800 text-[10px] font-semibold text-slate-400 tracking-wide">
+                            {formatDateSeparator(msg.createdAt)}
+                          </span>
+                        </div>
+                      )}
+                      <div className={`flex ${isOwn ? 'justify-end' : 'justify-start'}`}>
                         <div
-                          className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
-                            isOwn ? 'text-indigo-200/80' : 'text-slate-500'
+                          className={`max-w-[80%] sm:max-w-[68%] rounded-2xl px-3.5 py-2.5 shadow-sm space-y-2 ${
+                            isOwn
+                              ? 'bg-indigo-600 text-white rounded-br-sm'
+                              : 'bg-slate-900 border border-slate-800 text-slate-100 rounded-bl-sm'
                           }`}
                         >
-                          <span>{formatShortTime(msg.createdAt)}</span>
-                          {isOwn &&
-                            (msg.read ? (
-                              <CheckCheck className="w-3.5 h-3.5 text-emerald-300" title="Read" />
-                            ) : (
-                              <Check className="w-3.5 h-3.5" title="Sent" />
-                            ))}
+                          {attachments.length > 0 && (
+                            <div className="space-y-2">
+                              {attachments.map((att) => (
+                                <AttachmentMessageItem
+                                  key={`msg-att-${att.id}`}
+                                  attachment={att}
+                                  isOwn={isOwn}
+                                  onPreview={(attachment, objectUrl, revokeOnClose = false) =>
+                                    setPreviewModal({ attachment, objectUrl, revokeOnClose })
+                                  }
+                                />
+                              ))}
+                            </div>
+                          )}
+
+                          {msg.content && msg.content.trim().length > 0 && (
+                            <p className="text-xs sm:text-sm whitespace-pre-wrap break-words leading-relaxed">
+                              {msg.content}
+                            </p>
+                          )}
+
+                          <div
+                            className={`flex items-center justify-end gap-1 text-[10px] ${
+                              isOwn ? 'text-indigo-200/80' : 'text-slate-500'
+                            }`}
+                          >
+                            <span title={formatFullTimestamp(msg.createdAt)}>
+                              {formatMessageTime(msg.createdAt)}
+                            </span>
+                            {isOwn &&
+                              (msg.read ? (
+                                <CheckCheck className="w-3.5 h-3.5 text-emerald-300" aria-label="Read" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" aria-label="Sent" />
+                              ))}
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    </React.Fragment>
                   );
                 })
               )}
               <div ref={messagesEndRef} />
             </div>
 
+            {/* Staged Attachment Previews & Upload Progress */}
+            {stagedAttachments.length > 0 && (
+              <div className="px-3 sm:px-4 pt-2.5 pb-1.5 border-t border-slate-800/80 bg-slate-950/90 flex flex-wrap gap-2.5 shrink-0">
+                {stagedAttachments.map((item) => (
+                  <div
+                    key={item.localId}
+                    className="relative flex items-center gap-2.5 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-700/80 max-w-xs"
+                  >
+                    {item.isImage && item.localPreviewUrl ? (
+                      <img
+                        src={item.localPreviewUrl}
+                        alt={item.name}
+                        className="w-11 h-11 rounded-lg object-cover border border-slate-700 shrink-0"
+                      />
+                    ) : item.isVideo ? (
+                      <div className="w-11 h-11 rounded-lg bg-indigo-950/60 border border-indigo-700/40 flex items-center justify-center text-indigo-300 shrink-0">
+                        <Film className="w-5 h-5" />
+                      </div>
+                    ) : (
+                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center text-indigo-300 shrink-0">
+                        <FileText className="w-5 h-5" />
+                      </div>
+                    )}
+
+                    <div className="flex-1 min-w-0 pr-5">
+                      <p className="text-xs font-semibold text-slate-100 truncate">{item.name}</p>
+                      <p className="text-[10px] font-mono text-slate-400">
+                        {item.extension ? item.extension.toUpperCase() : 'FILE'} ·{' '}
+                        {formatFileSize(item.size)}
+                      </p>
+                      {item.status === 'uploading' && (
+                        <div className="mt-1 space-y-0.5">
+                          <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-indigo-500 transition-all duration-150"
+                              style={{ width: `${item.progress}%` }}
+                            />
+                          </div>
+                          <p className="text-[10px] text-indigo-300 flex items-center gap-1">
+                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                            Uploading {item.progress}%
+                          </p>
+                        </div>
+                      )}
+                      {item.status === 'uploaded' && (
+                        <p className="text-[10px] text-emerald-400 font-medium">Ready to send</p>
+                      )}
+                      {item.status === 'error' && (
+                        <p className="text-[10px] text-rose-400 truncate" title={item.error}>
+                          {item.error}
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveStagedAttachment(item)}
+                      aria-label={`Remove ${item.name}`}
+                      title={item.status === 'uploading' ? 'Cancel upload' : 'Remove attachment'}
+                      className="absolute top-1.5 right-1.5 p-1 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {/* Message Composer */}
             <form
               onSubmit={handleSendMessage}
-              className="p-3 sm:p-4 border-t border-slate-800/80 bg-slate-950/70 flex items-center gap-2.5 shrink-0"
+              className="p-3 sm:p-4 border-t border-slate-800/80 bg-slate-950/70 flex items-center gap-2 shrink-0 relative"
             >
+              {/* Hidden file inputs */}
+              <input
+                ref={mediaInputRef}
+                type="file"
+                multiple
+                accept=".jpg,.jpeg,.png,.webp,.mp4,.webm,image/jpeg,image/png,image/webp,video/mp4,video/webm"
+                className="hidden"
+                onChange={(e) => {
+                  handleFilesSelected(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={docInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.doc,.docx,.txt,.xls,.xlsx,.pptx,application/pdf,text/plain,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                className="hidden"
+                onChange={(e) => {
+                  handleFilesSelected(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+
+              {/* WhatsApp-style Plus (+) Attachment Menu */}
+              <div ref={attachMenuContainerRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIsAttachMenuOpen((prev) => !prev)}
+                  disabled={isSending}
+                  aria-label="Add attachment"
+                  aria-expanded={isAttachMenuOpen}
+                  title="Attach photos, videos, or documents"
+                  className={`w-10 h-10 rounded-xl border flex items-center justify-center transition cursor-pointer disabled:opacity-50 ${
+                    isAttachMenuOpen
+                      ? 'bg-indigo-600 border-indigo-500 text-white rotate-45'
+                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white hover:border-slate-700'
+                  }`}
+                >
+                  <Plus className="w-5 h-5 transition-transform" />
+                </button>
+
+                {isAttachMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Attachment options"
+                    className="absolute bottom-12 left-0 w-56 rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl p-1.5 z-50"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsAttachMenuOpen(false);
+                        mediaInputRef.current?.click();
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-left text-xs font-semibold text-slate-100 hover:bg-indigo-600/20 hover:text-white transition cursor-pointer"
+                    >
+                      <span className="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                        <ImageIcon className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <p className="text-xs font-semibold">Photos & Videos</p>
+                        <p className="text-[10px] text-slate-400">JPG, PNG, WebP, MP4, WebM</p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsAttachMenuOpen(false);
+                        docInputRef.current?.click();
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-left text-xs font-semibold text-slate-100 hover:bg-indigo-600/20 hover:text-white transition cursor-pointer"
+                    >
+                      <span className="w-8 h-8 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <p className="text-xs font-semibold">Documents</p>
+                        <p className="text-[10px] text-slate-400">PDF, DOC, DOCX, TXT, XLS, PPTX</p>
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <input
                 type="text"
                 value={composerText}
                 onChange={(e) => handleComposerChange(e.target.value)}
-                placeholder={`Message @${activeConversation.peer?.username}...`}
+                placeholder={
+                  stagedAttachments.length > 0
+                    ? 'Add a caption (optional)...'
+                    : `Message @${activeConversation?.peer?.username || 'user'}...`
+                }
                 maxLength={4000}
                 disabled={isSending}
-                className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition"
+                className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition min-w-0"
               />
               <button
                 type="submit"
-                disabled={!composerText.trim() || isSending}
-                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                disabled={!canSubmitComposer}
+                aria-label="Send message"
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50 shrink-0"
               >
-                <Send className="w-4 h-4" />
+                {isSending ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
                 <span className="hidden sm:inline">{isSending ? 'Sending...' : 'Send'}</span>
               </button>
             </form>
           </>
         )}
       </section>
+
+      {/* Attachment Lightbox / Document Preview Modal */}
+      {previewModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={closePreviewModal}
+        >
+          <div
+            className="max-w-4xl w-full max-h-[90vh] bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white truncate">
+                  {previewModal.attachment?.originalFilename}
+                </p>
+                <p className="text-[10px] font-mono text-slate-400">
+                  {(previewModal.attachment?.fileExtension || '').toUpperCase()} ·{' '}
+                  {formatFileSize(previewModal.attachment?.fileSize)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadAuthenticatedAttachment(
+                      previewModal.attachment?.downloadUrl,
+                      previewModal.attachment?.originalFilename
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={closePreviewModal}
+                  aria-label="Close preview"
+                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-[#020617]">
+              {previewModal.attachment?.category === 'IMAGE' ? (
+                <img
+                  src={previewModal.objectUrl}
+                  alt={previewModal.attachment?.originalFilename}
+                  className="max-h-[75vh] max-w-full object-contain rounded-lg"
+                />
+              ) : (
+                <iframe
+                  src={previewModal.objectUrl}
+                  title={previewModal.attachment?.originalFilename}
+                  className="w-full h-[72vh] rounded-lg border border-slate-800 bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+export default function MessagesPage() {
+  return (
+    <ErrorBoundary fallbackTitle="Messaging workspace hit an unexpected error">
+      <MessagesWorkspace />
+    </ErrorBoundary>
   );
 }

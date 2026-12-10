@@ -1,7 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 export default function UserAvatar({ src, name, username, sizeClass = 'w-10 h-10', textClass = 'text-xs' }) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
 
   const label = (name || username || '?').trim();
   const initials = label

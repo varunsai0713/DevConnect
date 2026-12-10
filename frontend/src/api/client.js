@@ -50,11 +50,12 @@ export function resizeImageFileToDataUrl(file, maxDim = 200) {
   });
 }
 
-export async function apiRequest(path, { method = 'GET', body } = {}) {
+export async function apiRequest(path, { method = 'GET', body, signal } = {}) {
   const isAuthEndpoint = path.startsWith('/auth/');
   const token = isAuthEndpoint ? null : localStorage.getItem('dc_auth_token');
   const response = await fetch(`${API_BASE_URL}${path}`, {
     method,
+    signal,
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -85,4 +86,110 @@ export async function apiRequest(path, { method = 'GET', body } = {}) {
   }
 
   return payload;
+}
+
+export function buildAttachmentEndpoint(downloadUrl, inline = false) {
+  if (!downloadUrl) return '';
+  const suffix = inline ? (downloadUrl.includes('?') ? '&inline=true' : '?inline=true') : '';
+  if (/^https?:\/\//i.test(downloadUrl)) {
+    return `${downloadUrl}${suffix}`;
+  }
+  const normalizedPath = downloadUrl.startsWith('/api/')
+    ? downloadUrl.slice(4)
+    : downloadUrl.startsWith('/')
+      ? downloadUrl
+      : `/${downloadUrl}`;
+  return `${API_BASE_URL}${normalizedPath}${suffix}`;
+}
+
+export function uploadConversationAttachment(conversationId, file, { onProgress, onCancelReady } = {}) {
+  return new Promise((resolve, reject) => {
+    const token = localStorage.getItem('dc_auth_token');
+    const xhr = new XMLHttpRequest();
+    const formData = new FormData();
+    formData.append('file', file);
+
+    xhr.open('POST', `${API_BASE_URL}/messages/conversations/${conversationId}/attachments`);
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    if (typeof onCancelReady === 'function') {
+      onCancelReady(() => xhr.abort());
+    }
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && typeof onProgress === 'function') {
+        const percent = Math.min(99, Math.round((event.loaded / event.total) * 100));
+        onProgress(percent);
+      }
+    };
+
+    xhr.onload = () => {
+      let payload = null;
+      try {
+        payload = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        payload = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (typeof onProgress === 'function') onProgress(100);
+        resolve(payload);
+      } else {
+        const message = payload?.message || payload?.error || `Upload failed (${xhr.status})`;
+        const error = new Error(message);
+        error.status = xhr.status;
+        reject(error);
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading attachment.'));
+    };
+
+    xhr.onabort = () => {
+      const error = new Error('Upload cancelled.');
+      error.aborted = true;
+      reject(error);
+    };
+
+    xhr.send(formData);
+  });
+}
+
+export async function fetchAuthenticatedBlobUrl(downloadUrl, inline = true, signal) {
+  const token = localStorage.getItem('dc_auth_token');
+  const url = buildAttachmentEndpoint(downloadUrl, inline);
+  const response = await fetch(url, {
+    method: 'GET',
+    signal,
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(`Unable to load attachment (${response.status})`);
+  }
+
+  const blob = await response.blob();
+  return {
+    objectUrl: URL.createObjectURL(blob),
+    contentType: blob.type || response.headers.get('content-type') || 'application/octet-stream',
+  };
+}
+
+export async function downloadAuthenticatedAttachment(downloadUrl, filename) {
+  const { objectUrl } = await fetchAuthenticatedBlobUrl(downloadUrl, false);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename || 'attachment';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  }
 }

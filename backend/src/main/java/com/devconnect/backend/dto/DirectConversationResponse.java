@@ -1,13 +1,13 @@
 package com.devconnect.backend.dto;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 public record DirectConversationResponse(
         Long id,
         PublicUserProfileResponse peer,
         String lastMessagePreview,
-        LocalDateTime lastMessageAt,
+        Instant lastMessageAt,
         Long lastMessageSenderId,
         long unreadCount,
-        LocalDateTime createdAt) {
+        Instant createdAt) {
 }

@@ -18,10 +18,12 @@ import ActivityPage from './pages/ActivityPage';
 
 // Import Shell
 import AppShell from './components/AppShell';
+import ErrorBoundary from './components/ErrorBoundary';
 
 export default function App() {
   return (
-    <DevConnectProvider>
+    <ErrorBoundary fallbackTitle="DevConnect encountered a display issue">
+      <DevConnectProvider>
       <BrowserRouter>
         <Routes>
           {/* Main Landing Route */}
@@ -84,5 +86,6 @@ export default function App() {
         </Routes>
       </BrowserRouter>
     </DevConnectProvider>
+    </ErrorBoundary>
   );
 }

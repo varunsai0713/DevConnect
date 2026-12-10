@@ -7,7 +7,9 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.CreationTimestamp;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 @Data
 @Builder
@@ -48,10 +50,22 @@ public class DirectMessage {
     @Column(name = "is_read", nullable = false)
     private boolean read = false;
 
+    @Builder.Default
+    @OneToMany(mappedBy = "message", fetch = FetchType.LAZY)
+    @OrderBy("id ASC")
+    private List<DirectMessageAttachment> attachments = new ArrayList<>();
+
     @Column(name = "read_at")
-    private LocalDateTime readAt;
+    private Instant readAt;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
-    private LocalDateTime createdAt;
+    private Instant createdAt;
+
+    @PrePersist
+    public void ensureCreatedAt() {
+        if (this.createdAt == null) {
+            this.createdAt = Instant.now();
+        }
+    }
 }

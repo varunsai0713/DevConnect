@@ -1167,6 +1167,23 @@ export const DevConnectProvider = ({ children }) => {
     }
     refreshUnreadDmCount();
     refreshPendingIncomingCount();
+
+    const syncBadges = () => {
+      if (document.visibilityState === 'visible') {
+        refreshUnreadDmCount();
+        refreshPendingIncomingCount();
+      }
+    };
+
+    window.addEventListener('focus', syncBadges);
+    document.addEventListener('visibilitychange', syncBadges);
+    const intervalId = setInterval(syncBadges, 20000);
+
+    return () => {
+      window.removeEventListener('focus', syncBadges);
+      document.removeEventListener('visibilitychange', syncBadges);
+      clearInterval(intervalId);
+    };
   }, [currentUser?.id]);
 
   return (
