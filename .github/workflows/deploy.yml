@@ -67,10 +67,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      # Run all messaging tests
-      - name: Run frontend messaging tests
+      # Run all frontend unit tests
+      - name: Run frontend tests
         working-directory: frontend
-        run: node --test tests/messaging.test.mjs
+        run: node --test tests/messaging.test.mjs tests/authValidation.test.mjs
 
       # Build React frontend
       - name: Build frontend

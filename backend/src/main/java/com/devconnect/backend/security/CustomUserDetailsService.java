@@ -18,11 +18,12 @@ public class CustomUserDetailsService implements UserDetailsService {
     @Override
     @Transactional
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
-        User user = userRepository.findByUsername(username)
-                .or(() -> userRepository.findByEmail(username))
-                .or(() -> userRepository.findByUsernameIgnoreCase(username))
-                .or(() -> userRepository.findByEmailIgnoreCase(username))
-                .orElseThrow(() -> new UsernameNotFoundException("User Not Found with username: " + username));
+        String identifier = username != null ? username.trim() : "";
+        User user = userRepository.findByUsername(identifier)
+                .or(() -> userRepository.findByEmail(identifier))
+                .or(() -> userRepository.findByUsernameIgnoreCase(identifier))
+                .or(() -> userRepository.findByEmailIgnoreCase(identifier))
+                .orElseThrow(() -> new UsernameNotFoundException("User Not Found with username: " + identifier));
 
         String role = user.getRole();
         if (role == null || role.isBlank()) {

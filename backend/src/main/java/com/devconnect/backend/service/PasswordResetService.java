@@ -30,6 +30,7 @@ import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Handles secure, email-verified password recovery for existing accounts.
@@ -45,6 +46,8 @@ public class PasswordResetService {
     private static final int MAX_REQUESTS_PER_IP = 10;
     private static final int TOKEN_BYTE_LENGTH = 32;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final Pattern STRICT_EMAIL_PATTERN =
+            Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
 
     private final UserRepository userRepository;
     private final PasswordResetTokenRepository tokenRepository;
@@ -80,8 +83,8 @@ public class PasswordResetService {
 
     public String requestPasswordReset(String rawEmail, String clientIp) {
         String normalizedEmail = rawEmail == null ? "" : rawEmail.trim().toLowerCase(Locale.ROOT);
-        if (normalizedEmail.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Email address is required.");
+        if (normalizedEmail.isEmpty() || !STRICT_EMAIL_PATTERN.matcher(normalizedEmail).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Please provide a valid email address.");
         }
 
         enforceRateLimit("email:" + normalizedEmail, MAX_REQUESTS_PER_EMAIL);
@@ -92,6 +95,10 @@ public class PasswordResetService {
         JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
         String fromAddress = resolveFromAddress();
         if (mailSender == null || isBlank(mailHost) || isBlank(fromAddress) || isBlank(frontendUrl)) {
+            log.warn(
+                    "Password reset unavailable: missing server mail/URL configuration "
+                            + "(mailSenderPresent={}, mailHostSet={}, mailFromSet={}, frontendUrlSet={})",
+                    mailSender != null, !isBlank(mailHost), !isBlank(fromAddress), !isBlank(frontendUrl));
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "Password reset email delivery is not configured on the server.");
@@ -99,6 +106,7 @@ public class PasswordResetService {
 
         Optional<User> userOpt = userRepository.findByEmailIgnoreCase(normalizedEmail);
         if (userOpt.isEmpty()) {
+            log.info("Password reset requested for unregistered email; skipping email dispatch.");
             return "If an account with that email exists, a password reset link has been sent.";
         }
 
@@ -122,6 +130,7 @@ public class PasswordResetService {
         try {
             SimpleMailMessage message = buildResetEmail(user.getEmail(), fromAddress, rawToken);
             mailSender.send(message);
+            log.info("Password reset email dispatched for userId={}", user.getId());
         } catch (RuntimeException ex) {
             if (savedToken != null && savedToken.getId() != null) {
                 invalidateTokenAfterSendFailure(savedToken.getId());

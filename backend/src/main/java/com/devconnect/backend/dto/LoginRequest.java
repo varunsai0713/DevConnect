@@ -10,4 +10,8 @@ public class LoginRequest {
 
     @NotBlank
     private String password;
+
+    public void setUsername(String username) {
+        this.username = username != null ? username.trim() : null;
+    }
 }

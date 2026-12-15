@@ -18,6 +18,7 @@ public interface UserRepository extends JpaRepository<User, Long> {
     Boolean existsByUsername(String username);
     Boolean existsByUsernameIgnoreCase(String username);
     Boolean existsByEmail(String email);
+    Boolean existsByEmailIgnoreCase(String email);
     Boolean existsByGoogleSub(String googleSub);
     Page<User> findByIdNotAndUsernameContainingIgnoreCaseOrderByUsernameAsc(Long excludedUserId, String username, Pageable pageable);
     Page<User> findByIdNotOrderByUsernameAsc(Long excludedUserId, Pageable pageable);

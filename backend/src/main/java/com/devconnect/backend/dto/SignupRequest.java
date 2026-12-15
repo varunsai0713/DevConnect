@@ -23,4 +23,12 @@ public class SignupRequest {
     @NotBlank
     @Size(min = 6, max = 40)
     private String password;
+
+    public void setUsername(String username) {
+        this.username = username != null ? username.trim() : null;
+    }
+
+    public void setEmail(String email) {
+        this.email = email != null ? email.trim() : null;
+    }
 }

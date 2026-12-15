@@ -15,6 +15,7 @@ import com.devconnect.backend.service.GoogleAuthService;
 import com.devconnect.backend.service.PasswordResetService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
+import java.util.Locale;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -55,9 +56,10 @@ public class AuthController {
 
     @PostMapping("/signin")
     public ResponseEntity<?> authenticateUser(@Valid @RequestBody LoginRequest loginRequest) {
+        String loginIdentifier = loginRequest.getUsername() != null ? loginRequest.getUsername().trim() : "";
 
         Authentication authentication = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(loginRequest.getUsername(), loginRequest.getPassword()));
+                new UsernamePasswordAuthenticationToken(loginIdentifier, loginRequest.getPassword()));
 
         SecurityContextHolder.getContext().setAuthentication(authentication);
         String jwt = jwtUtil.generateJwtToken(authentication);
@@ -80,13 +82,17 @@ public class AuthController {
 
     @PostMapping("/signup")
     public ResponseEntity<?> registerUser(@Valid @RequestBody SignupRequest signUpRequest) {
-        if (userRepository.existsByUsername(signUpRequest.getUsername())) {
+        String normalizedUsername = signUpRequest.getUsername() != null ? signUpRequest.getUsername().trim() : "";
+        String normalizedEmail = signUpRequest.getEmail() != null ? signUpRequest.getEmail().trim().toLowerCase(Locale.ROOT) : "";
+        String normalizedFullName = signUpRequest.getFullName() != null ? signUpRequest.getFullName().trim() : "";
+
+        if (userRepository.existsByUsernameIgnoreCase(normalizedUsername)) {
             return ResponseEntity
                     .badRequest()
                     .body(new MessageResponse("Error: Username is already taken!"));
         }
 
-        if (userRepository.existsByEmail(signUpRequest.getEmail())) {
+        if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             return ResponseEntity
                     .badRequest()
                     .body(new MessageResponse("Error: Email is already in use!"));
@@ -94,10 +100,11 @@ public class AuthController {
 
         // Create new user's account with default USER role
         User user = User.builder()
-                .username(signUpRequest.getUsername())
-                .fullName(signUpRequest.getFullName())
-                .email(signUpRequest.getEmail())
+                .username(normalizedUsername)
+                .fullName(normalizedFullName)
+                .email(normalizedEmail)
                 .password(encoder.encode(signUpRequest.getPassword()))
+                .authProvider("LOCAL")
                 .role("USER")
                 .build();
 

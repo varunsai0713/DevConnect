@@ -512,12 +512,13 @@ export const DevConnectProvider = ({ children }) => {
   };
 
   const loginUser = async (usernameOrEmail, password) => {
-    const trimmedInput = (usernameOrEmail || '').trim();
+    const rawTrimmed = (usernameOrEmail || '').trim();
+    const normalizedInput = rawTrimmed.includes('@') ? rawTrimmed.toLowerCase() : rawTrimmed;
 
     try {
       const response = await apiRequest('/auth/signin', {
         method: 'POST',
-        body: { username: trimmedInput, password },
+        body: { username: normalizedInput, password },
       });
       return await completeAuthSession(response);
     } catch (apiError) {

@@ -183,4 +183,30 @@ public class AuthLoginIntegrationTest {
         assertEquals(usersBefore, userRepository.count());
         assertFalse(userRepository.existsByEmail("nobody_unknown@devconnect.local"));
     }
+
+    @Test
+    void duplicateEmailWithDifferentCasing_isRejectedAndWhitespaceLoginSucceeds() throws Exception {
+        SignupRequest duplicateEmailSignup = new SignupRequest();
+        duplicateEmailSignup.setUsername("unique_case_user");
+        duplicateEmailSignup.setFullName("Duplicate Case User");
+        duplicateEmailSignup.setEmail("  AUTH_EXISTING@DEVCONNECT.LOCAL  ");
+        duplicateEmailSignup.setPassword("StrongPassword@123");
+
+        mockMvc.perform(post("/api/auth/signup")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(duplicateEmailSignup)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Error: Email is already in use!"));
+
+        LoginRequest paddedLogin = new LoginRequest();
+        paddedLogin.setUsername("  " + EXISTING_EMAIL.toUpperCase() + "  ");
+        paddedLogin.setPassword(EXISTING_PASSWORD);
+
+        mockMvc.perform(post("/api/auth/signin")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(paddedLogin)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(jsonPath("$.email").value(EXISTING_EMAIL));
+    }
 }
