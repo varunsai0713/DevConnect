@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useDevConnect } from '../context/DevConnectContext';
 import PasswordSettingsModal from './PasswordSettingsModal';
+import PushNotificationSettings from './PushNotificationSettings';
 
 export default function AppShell({ children }) {
   const navigate = useNavigate();
@@ -164,6 +165,8 @@ export default function AppShell({ children }) {
                     <Settings className="w-3.5 h-3.5 text-slate-400" />
                     <span>Profile Setup</span>
                   </Link>
+
+                  <PushNotificationSettings />
 
                   <button
                     onClick={() => {

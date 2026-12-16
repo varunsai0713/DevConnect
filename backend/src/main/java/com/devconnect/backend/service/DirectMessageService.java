@@ -1,5 +1,6 @@
 package com.devconnect.backend.service;
 
+import com.devconnect.backend.event.DirectMessageSentEvent;
 import com.devconnect.backend.dto.DirectConversationResponse;
 import com.devconnect.backend.dto.DirectMessageAttachmentResponse;
 import com.devconnect.backend.dto.DirectMessageRequest;
@@ -15,6 +16,7 @@ import com.devconnect.backend.repository.DirectMessageAttachmentRepository;
 import com.devconnect.backend.repository.DirectMessageRepository;
 import com.devconnect.backend.repository.FriendshipRepository;
 import com.devconnect.backend.repository.UserRepository;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -51,6 +53,7 @@ public class DirectMessageService {
     private final FriendshipRepository friendshipRepository;
     private final UserRepository userRepository;
     private final PeopleService peopleService;
+    private final ApplicationEventPublisher eventPublisher;
 
     public DirectMessageService(
             DirectConversationRepository conversationRepository,
@@ -58,13 +61,15 @@ public class DirectMessageService {
             DirectMessageAttachmentRepository attachmentRepository,
             FriendshipRepository friendshipRepository,
             UserRepository userRepository,
-            PeopleService peopleService) {
+            PeopleService peopleService,
+            ApplicationEventPublisher eventPublisher) {
         this.conversationRepository = conversationRepository;
         this.messageRepository = messageRepository;
         this.attachmentRepository = attachmentRepository;
         this.friendshipRepository = friendshipRepository;
         this.userRepository = userRepository;
         this.peopleService = peopleService;
+        this.eventPublisher = eventPublisher;
     }
 
     @Transactional(readOnly = true)
@@ -211,7 +216,13 @@ public class DirectMessageService {
         conv.setLastMessageAt(saved.getCreatedAt() != null ? saved.getCreatedAt() : now);
         conversationRepository.save(conv);
 
-        return new SentDirectMessage(
+        eventPublisher.publishEvent(
+                new DirectMessageSentEvent(
+                        recipient.getId(),
+                        sender.getFullName(),
+                        conv.getId()));
+
+return new SentDirectMessage(
                 toMessageResponse(saved, validatedAttachments),
                 sender.getUsername(),
                 recipient.getUsername());
