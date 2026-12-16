@@ -53,6 +53,8 @@ public class WebPushDeliveryService {
             String senderName,
             Long conversationId) {
 
+        log.info("Web Push delivery started for conversation {}.", conversationId);
+
         if (publicKey == null || publicKey.isBlank()
                 || privateKey == null || privateKey.isBlank()) {
             log.warn("Web Push is not configured. Notification skipped.");
@@ -62,7 +64,11 @@ public class WebPushDeliveryService {
         List<PushSubscription> subscriptions =
                 subscriptionRepository.findByUserId(recipientUserId);
 
+        log.info("Found {} registered push subscription(s) for recipient.",
+                subscriptions.size());
+
         if (subscriptions.isEmpty()) {
+            log.info("No registered push subscriptions found. Notification skipped.");
             return;
         }
 
@@ -117,6 +123,8 @@ public class WebPushDeliveryService {
 
                     HttpResponse response = pushService.send(notification);
                     int status = response.getStatusLine().getStatusCode();
+
+                    log.info("Push provider response HTTP {}.", status);
 
                     if (status == 404 || status == 410) {
                         subscriptionRepository.deleteByEndpoint(
