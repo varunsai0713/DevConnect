@@ -2,6 +2,7 @@
 package com.devconnect.backend.controller;
 
 import com.devconnect.backend.service.PushSubscriptionService;
+import com.devconnect.backend.service.WebPushDeliveryService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -16,9 +17,20 @@ import java.util.Map;
 public class PushSubscriptionController {
 
     private final PushSubscriptionService subscriptionService;
+    private final WebPushDeliveryService webPushDeliveryService;
 
-    public PushSubscriptionController(PushSubscriptionService subscriptionService) {
+    public PushSubscriptionController(
+            PushSubscriptionService subscriptionService,
+            WebPushDeliveryService webPushDeliveryService) {
         this.subscriptionService = subscriptionService;
+        this.webPushDeliveryService = webPushDeliveryService;
+    }
+
+    @GetMapping("/public-key")
+    public ResponseEntity<Map<String, Object>> getPublicKey() {
+        return ResponseEntity.ok(Map.of(
+                "enabled", webPushDeliveryService.isConfigured(),
+                "publicKey", webPushDeliveryService.getPublicKey()));
     }
 
     @PostMapping("/subscribe")

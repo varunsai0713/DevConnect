@@ -47,13 +47,16 @@ export default function PushNotificationSettings() {
         }
     };
 
+    const isBlockedInBrowser =
+        typeof Notification !== 'undefined' && Notification.permission === 'denied';
+
     return (
         <div className="px-1 py-1">
             <button
                 type="button"
                 onClick={handleToggle}
                 disabled={loading}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-indigo-300 hover:text-white hover:bg-slate-800/70 rounded-lg transition text-left disabled:opacity-50"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-indigo-300 hover:text-white hover:bg-slate-800/70 rounded-lg transition text-left cursor-pointer disabled:opacity-50"
             >
                 <span aria-hidden="true">{enabled ? '🔔' : '🔕'}</span>
                 <span>
@@ -64,6 +67,12 @@ export default function PushNotificationSettings() {
                             : 'Enable Notifications'}
                 </span>
             </button>
+
+            {isBlockedInBrowser && !message && (
+                <p className="px-3 py-1 text-[10px] text-amber-400 break-words">
+                    Blocked by browser settings. Allow notifications for DevConnect to enable.
+                </p>
+            )}
 
             {message && (
                 <p

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { 
   Shield, 
@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useDevConnect } from '../context/DevConnectContext';
 import PasswordSettingsModal from './PasswordSettingsModal';
+import { syncActivePushSubscription } from '../utils/pushNotifications';
 import PushNotificationSettings from './PushNotificationSettings';
 
 export default function AppShell({ children }) {
@@ -35,6 +36,12 @@ export default function AppShell({ children }) {
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
+
+  useEffect(() => {
+    if (currentUser?.id) {
+      syncActivePushSubscription();
+    }
+  }, [currentUser?.id]);
 
   if (!currentUser) {
     return <Navigate to="/login" replace />;

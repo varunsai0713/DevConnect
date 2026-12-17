@@ -36,21 +36,24 @@ public class PushSubscriptionService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "User not found"));
 
-        if (endpoint == null || endpoint.isBlank()
-                || p256dh == null || p256dh.isBlank()
-                || auth == null || auth.isBlank()) {
+        String cleanEndpoint = endpoint != null ? endpoint.trim() : "";
+        String cleanP256dh = p256dh != null ? p256dh.trim() : "";
+        String cleanAuth = auth != null ? auth.trim() : "";
+
+        if (cleanEndpoint.isEmpty() || cleanP256dh.isEmpty() || cleanAuth.isEmpty()
+                || (!cleanEndpoint.startsWith("https://") && !cleanEndpoint.startsWith("http://localhost"))) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST, "Invalid push subscription");
         }
 
         PushSubscription subscription = subscriptionRepository
-                .findByEndpoint(endpoint)
+                .findByEndpoint(cleanEndpoint)
                 .orElseGet(PushSubscription::new);
 
         subscription.setUser(user);
-        subscription.setEndpoint(endpoint);
-        subscription.setP256dh(p256dh);
-        subscription.setAuth(auth);
+        subscription.setEndpoint(cleanEndpoint);
+        subscription.setP256dh(cleanP256dh);
+        subscription.setAuth(cleanAuth);
 
         return subscriptionRepository.save(subscription);
     }
@@ -61,7 +64,12 @@ public class PushSubscriptionService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "User not found"));
 
-        subscriptionRepository.findByEndpoint(endpoint).ifPresent(subscription -> {
+        String cleanEndpoint = endpoint != null ? endpoint.trim() : "";
+        if (cleanEndpoint.isEmpty()) {
+            return;
+        }
+
+        subscriptionRepository.findByEndpoint(cleanEndpoint).ifPresent(subscription -> {
             if (subscription.getUser().getId().equals(user.getId())) {
                 subscriptionRepository.delete(subscription);
             }

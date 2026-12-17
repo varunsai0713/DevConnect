@@ -14,17 +14,26 @@ self.addEventListener('push', (event) => {
     } catch {
         data = {
             title: 'DevConnect',
-            body: 'You received a new notification.'
+            body: 'You received a new direct message.'
         };
     }
 
     const title = data.title || 'DevConnect';
+    const targetUrl = typeof data.url === 'string' && data.url ? data.url : '/messages';
+    const tag = typeof data.tag === 'string' && data.tag
+        ? data.tag
+        : 'devconnect-direct-message';
+
     const options = {
-        body: data.body || 'You received a new notification.',
+        body: data.body || 'You received a new direct message.',
+        icon: '/favicon.svg',
+        badge: '/favicon.svg',
+        tag,
+        renotify: true,
+        vibrate: [200, 100, 200],
         data: {
-            url: data.url || '/messages'
-        },
-        tag: 'devconnect-direct-message'
+            url: targetUrl
+        }
     };
 
     event.waitUntil(
@@ -57,11 +66,18 @@ self.addEventListener('notificationclick', (event) => {
         });
 
         for (const client of windows) {
-            if (new URL(client.url).origin === self.location.origin) {
-                if ('navigate' in client) {
-                    await client.navigate(targetUrl.href);
+            try {
+                if (new URL(client.url).origin === self.location.origin) {
+                    if ('navigate' in client && typeof client.navigate === 'function') {
+                        await client.navigate(targetUrl.href);
+                    }
+                    if ('focus' in client && typeof client.focus === 'function') {
+                        return client.focus();
+                    }
+                    return;
                 }
-                return client.focus();
+            } catch {
+                // Continue checking remaining window clients
             }
         }
 
