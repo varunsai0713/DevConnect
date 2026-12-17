@@ -1,13 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useDevConnect } from '../context/DevConnectContext';
 import OAuthModal from '../components/OAuthModal';
 import GoogleSignInButton from '../components/GoogleSignInButton';
 import GoogleLinkModal from '../components/GoogleLinkModal';
 import {
+  getSilentBrowserCredential,
+  preventSilentCredentialAccess,
   purgeLegacyCredentials,
   readRememberedLogin,
   saveRememberedLogin,
+  storeBrowserCredential,
   validateLoginInputs,
 } from '../utils/authValidation';
 import {
@@ -32,10 +35,41 @@ export default function SignInPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // Purge any legacy plaintext credential keys on mount
+  const rememberEnabledRef = useRef(savePassword);
+  const userEditedPasswordRef = useRef(false);
+  const autofilledPasswordRef = useRef(false);
+  rememberEnabledRef.current = savePassword;
+
+  // Purge legacy plaintext keys and restore browser-managed credential ONLY when Remember Me is enabled
   useEffect(() => {
+    let cancelled = false;
     purgeLegacyCredentials();
-  }, []);
+
+    if (!initialRemembered.enabled) {
+      saveRememberedLogin('', false);
+      preventSilentCredentialAccess();
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    getSilentBrowserCredential(initialRemembered.identifier).then((credential) => {
+      if (
+        cancelled ||
+        !rememberEnabledRef.current ||
+        userEditedPasswordRef.current ||
+        !credential?.password
+      ) {
+        return;
+      }
+      autofilledPasswordRef.current = true;
+      setPassword(credential.password);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialRemembered.enabled, initialRemembered.identifier]);
 
   // OAuth modal & Google account-linking states
   const [activeOAuthProvider, setActiveOAuthProvider] = useState(null);
@@ -45,9 +79,15 @@ export default function SignInPage() {
   const [isLinkingSubmitting, setIsLinkingSubmitting] = useState(false);
 
   const handleRememberToggle = (checked) => {
+    rememberEnabledRef.current = checked;
     setSavePassword(checked);
     if (!checked) {
       saveRememberedLogin('', false);
+      preventSilentCredentialAccess();
+      if (autofilledPasswordRef.current) {
+        autofilledPasswordRef.current = false;
+        setPassword('');
+      }
     }
   };
 
@@ -68,7 +108,13 @@ export default function SignInPage() {
 
     try {
       await loginUser(trimmedIdentifier, password);
-      saveRememberedLogin(trimmedIdentifier, savePassword);
+      if (savePassword) {
+        saveRememberedLogin(trimmedIdentifier, true);
+        await storeBrowserCredential(trimmedIdentifier, password);
+      } else {
+        saveRememberedLogin('', false);
+        await preventSilentCredentialAccess();
+      }
       setSuccess('Signed in successfully.');
       setIsSubmitting(false);
       navigate('/dashboard');
@@ -227,7 +273,7 @@ export default function SignInPage() {
         )}
 
         {/* Credentials Form */}
-        <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        <form onSubmit={handleSubmit} autoComplete={savePassword ? 'on' : 'off'} noValidate className="space-y-4">
           <div>
             <label htmlFor="signin-identifier" className="block text-xs font-medium text-slate-300 mb-1.5">
               Username or Email
@@ -236,7 +282,7 @@ export default function SignInPage() {
               id="signin-identifier"
               type="text"
               name="username"
-              autoComplete="username"
+              autoComplete={savePassword ? 'username' : 'off'}
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -255,10 +301,14 @@ export default function SignInPage() {
                 id="signin-password"
                 type={showPassword ? 'text' : 'password'}
                 name="password"
-                autoComplete="current-password"
+                autoComplete={savePassword ? 'current-password' : 'new-password'}
                 required
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => {
+                  userEditedPasswordRef.current = true;
+                  autofilledPasswordRef.current = false;
+                  setPassword(e.target.value);
+                }}
                 placeholder="Enter password"
                 disabled={isSubmitting}
                 className="w-full pl-3.5 pr-10 py-2.5 text-sm bg-slate-950 border border-slate-800 rounded-lg text-slate-200 placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition disabled:opacity-50"
@@ -287,7 +337,7 @@ export default function SignInPage() {
                   disabled={isSubmitting}
                   className="w-3.5 h-3.5 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-indigo-500/30 cursor-pointer accent-indigo-600 shrink-0"
                 />
-                <span>Remember email</span>
+                <span>Remember me</span>
               </label>
               <Link
                 to="/forgot-password"

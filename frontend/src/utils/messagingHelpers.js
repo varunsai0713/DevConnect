@@ -73,3 +73,27 @@ export function previewTextForMessage(msg) {
   if (firstAtt.category === 'VIDEO') return 'Video';
   return `Document: ${firstAtt.originalFilename}`;
 }
+
+export const DEFAULT_NEAR_BOTTOM_THRESHOLD_PX = 120;
+
+export function isScrolledNearBottom(metrics, thresholdPx = DEFAULT_NEAR_BOTTOM_THRESHOLD_PX) {
+  if (!metrics) return true;
+  const scrollHeight = Number(metrics.scrollHeight) || 0;
+  const scrollTop = Number(metrics.scrollTop) || 0;
+  const clientHeight = Number(metrics.clientHeight) || 0;
+  if (scrollHeight <= clientHeight) return true;
+  return scrollHeight - scrollTop - clientHeight <= thresholdPx;
+}
+
+export function shouldAutoScrollOnMessagesChange({ scrollIntent, isNearBottom }) {
+  if (scrollIntent === 'none' || scrollIntent === 'preserve-prepend') {
+    return false;
+  }
+  if (scrollIntent === 'force-bottom' || scrollIntent === 'open-bottom') {
+    return true;
+  }
+  if (scrollIntent === 'if-near-bottom') {
+    return Boolean(isNearBottom);
+  }
+  return false;
+}

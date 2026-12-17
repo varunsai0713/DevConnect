@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { Client } from '@stomp/stompjs';
 import {
@@ -43,6 +43,8 @@ import {
   validateFileClientSide,
   mergeAndSortMessages,
   previewTextForMessage,
+  isScrolledNearBottom,
+  shouldAutoScrollOnMessagesChange,
 } from '../utils/messagingHelpers';
 import { useDevConnect } from '../context/DevConnectContext';
 import UserAvatar from '../components/UserAvatar';
@@ -86,8 +88,9 @@ function MessagesWorkspace() {
   const messagesRef = useRef(messages);
   const historyFetchSeqRef = useRef(0);
   const historyAbortRef = useRef(null);
-  const messagesEndRef = useRef(null);
-  const skipNextAutoScrollRef = useRef(false);
+  const messagesContainerRef = useRef(null);
+  const isNearBottomRef = useRef(true);
+  const pendingScrollRef = useRef(null);
   const typingTimerRef = useRef(null);
   const lastTypingSentAtRef = useRef(0);
   const attachMenuContainerRef = useRef(null);
@@ -204,6 +207,8 @@ function MessagesWorkspace() {
       setHistoryError('');
       setError('');
       setTypingPeerName('');
+      isNearBottomRef.current = true;
+      pendingScrollRef.current = null;
       setMessages([]);
       setHasMoreOlder(false);
 
@@ -216,7 +221,8 @@ function MessagesWorkspace() {
           return;
         }
         const list = Array.isArray(data) ? data : [];
-        skipNextAutoScrollRef.current = false;
+        isNearBottomRef.current = true;
+        pendingScrollRef.current = { type: 'force-bottom', behavior: 'auto' };
         setMessages(mergeAndSortMessages([], list));
         setHasMoreOlder(list.length >= 30);
         markConversationRead(convId);
@@ -269,7 +275,12 @@ function MessagesWorkspace() {
 
       const list = Array.isArray(missed) ? missed : [];
       if (list.length > 0) {
-        skipNextAutoScrollRef.current = false;
+        const container = messagesContainerRef.current;
+        const nearBottom = container ? isScrolledNearBottom(container) : isNearBottomRef.current;
+        isNearBottomRef.current = nearBottom;
+        pendingScrollRef.current = nearBottom
+          ? { type: 'if-near-bottom', behavior: 'smooth' }
+          : { type: 'none' };
         setMessages((prev) => mergeAndSortMessages(prev, list));
         const hasIncomingFromPeer = list.some(
           (m) => String(m.senderId) !== String(currentUser?.id)
@@ -283,14 +294,42 @@ function MessagesWorkspace() {
     }
   }, [currentUser?.id, markConversationRead]);
 
-  // Auto-scroll to newest message
-  useEffect(() => {
-    if (skipNextAutoScrollRef.current) {
-      skipNextAutoScrollRef.current = false;
+  const handleMessagesScroll = () => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    isNearBottomRef.current = isScrolledNearBottom(container);
+  };
+
+  // Scroll only the message-history container based on user intent and current scroll position
+  useLayoutEffect(() => {
+    const container = messagesContainerRef.current;
+    const intent = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    if (!container || !intent) return;
+
+    if (intent.type === 'preserve-prepend') {
+      const heightDiff = container.scrollHeight - intent.prevScrollHeight;
+      if (heightDiff > 0) {
+        container.scrollTop = intent.prevScrollTop + heightDiff;
+      }
+      isNearBottomRef.current = isScrolledNearBottom(container);
       return;
     }
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, activeConversationId]);
+
+    if (
+      shouldAutoScrollOnMessagesChange({
+        scrollIntent: intent.type,
+        isNearBottom: isNearBottomRef.current,
+      })
+    ) {
+      if (intent.behavior === 'smooth' && typeof container.scrollTo === 'function') {
+        container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+      } else {
+        container.scrollTop = container.scrollHeight;
+      }
+      isNearBottomRef.current = true;
+    }
+  }, [messages, activeConversationId]);
 
   const appendMessageAndUpdateSidebar = useCallback(
     (incoming) => {
@@ -300,7 +339,17 @@ function MessagesWorkspace() {
       const isFromSelf = String(incoming.senderId) === String(currentUser?.id);
 
       if (isActive) {
-        skipNextAutoScrollRef.current = false;
+        if (isFromSelf) {
+          isNearBottomRef.current = true;
+          pendingScrollRef.current = { type: 'force-bottom', behavior: 'smooth' };
+        } else {
+          const container = messagesContainerRef.current;
+          const nearBottom = container ? isScrolledNearBottom(container) : isNearBottomRef.current;
+          isNearBottomRef.current = nearBottom;
+          pendingScrollRef.current = nearBottom
+            ? { type: 'if-near-bottom', behavior: 'smooth' }
+            : { type: 'none' };
+        }
         setMessages((prev) => mergeAndSortMessages(prev, [incoming]));
         if (!isFromSelf) {
           markConversationRead(incoming.conversationId);
@@ -610,7 +659,14 @@ function MessagesWorkspace() {
         `/messages/conversations/${activeConversationId}/messages?before=${oldestId}&limit=30`
       );
       const list = Array.isArray(older) ? older : [];
-      skipNextAutoScrollRef.current = true;
+      const container = messagesContainerRef.current;
+      pendingScrollRef.current = container
+        ? {
+            type: 'preserve-prepend',
+            prevScrollHeight: container.scrollHeight,
+            prevScrollTop: container.scrollTop,
+          }
+        : { type: 'none' };
       setMessages((prev) => mergeAndSortMessages(list, prev));
       setHasMoreOlder(list.length >= 30);
     } catch (err) {
@@ -814,6 +870,8 @@ function MessagesWorkspace() {
     // Always use REST when sending attachments OR when STOMP is disconnected so confirmation is deterministic
     if (attachmentIds.length === 0 && stompConnected && stompClientRef.current?.connected) {
       try {
+        isNearBottomRef.current = true;
+        pendingScrollRef.current = { type: 'force-bottom', behavior: 'smooth' };
         stompClientRef.current.publish({
           destination: `/app/dm/${activeConversationId}/send`,
           body: JSON.stringify({ content, clientMessageId, attachmentIds: [] }),
@@ -836,6 +894,7 @@ function MessagesWorkspace() {
         body: { content, clientMessageId, attachmentIds },
       });
       finishSuccess();
+      isNearBottomRef.current = true;
       appendMessageAndUpdateSidebar(saved);
     } catch (err) {
       setError(err?.message || 'Failed to send message. Check your connection and try again.');
@@ -878,12 +937,12 @@ function MessagesWorkspace() {
     (composerText.trim().length > 0 || hasUploadedAttachment);
 
   return (
-    <div className="flex-1 flex flex-col md:flex-row h-[calc(100vh-3.5rem)] overflow-hidden bg-[#020617]">
+    <div className="flex-1 h-full min-h-0 flex flex-col md:flex-row overflow-hidden bg-[#020617]">
       {/* LEFT PANEL: Conversations Sidebar */}
       <aside
         className={`${
           activeConversationId ? 'hidden md:flex' : 'flex'
-        } w-full md:w-80 lg:w-96 border-r border-slate-800/80 bg-slate-950/70 flex-col shrink-0 h-full`}
+        } w-full md:w-80 lg:w-96 border-r border-slate-800/80 bg-slate-950/70 flex-col shrink-0 h-full min-h-0 overflow-hidden`}
       >
         <div className="p-4 border-b border-slate-800/80 space-y-3">
           <div className="flex items-center justify-between">
@@ -923,7 +982,7 @@ function MessagesWorkspace() {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
           {sidebarError && (
             <div className="m-2 p-2.5 rounded-lg bg-rose-950/50 border border-rose-900/50 text-rose-300 text-xs flex items-center justify-between gap-2">
               <span className="truncate">{sidebarError}</span>
@@ -1050,7 +1109,7 @@ function MessagesWorkspace() {
       <section
         className={`${
           activeConversationId ? 'flex' : 'hidden md:flex'
-        } flex-1 flex-col h-full bg-[#020617] min-w-0`}
+        } flex-1 flex-col h-full min-h-0 overflow-hidden bg-[#020617] min-w-0`}
       >
         {!activeConversationId ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
@@ -1141,7 +1200,11 @@ function MessagesWorkspace() {
             )}
 
             {/* Message History */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-3">
+            <div
+              ref={messagesContainerRef}
+              onScroll={handleMessagesScroll}
+              className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-3"
+            >
               {hasMoreOlder && (
                 <div className="flex justify-center pb-2">
                   <button
@@ -1250,7 +1313,6 @@ function MessagesWorkspace() {
                   );
                 })
               )}
-              <div ref={messagesEndRef} />
             </div>
 
             {/* Staged Attachment Previews & Upload Progress */}

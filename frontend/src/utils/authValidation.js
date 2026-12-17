@@ -36,14 +36,19 @@ export function validateLoginInputs(identifier, password) {
   return '';
 }
 
-export function purgeLegacyCredentials(storage = globalThis?.localStorage) {
-  if (!storage) return;
-  try {
-    for (const key of LEGACY_KEYS) {
-      storage.removeItem(key);
+export function purgeLegacyCredentials(
+  storage = globalThis?.localStorage,
+  sessionStorageRef = globalThis?.sessionStorage
+) {
+  for (const target of [storage, sessionStorageRef]) {
+    if (!target) continue;
+    try {
+      for (const key of LEGACY_KEYS) {
+        target.removeItem(key);
+      }
+    } catch {
+      // Ignore storage access errors
     }
-  } catch {
-    // Ignore storage access errors
   }
 }
 
@@ -51,26 +56,39 @@ export function readRememberedLogin(storage = globalThis?.localStorage) {
   if (!storage) {
     return { enabled: false, identifier: '' };
   }
+  purgeLegacyCredentials(storage);
   try {
     const enabled = storage.getItem(REMEMBER_ENABLED_KEY) === 'true';
     if (!enabled) {
+      storage.removeItem(REMEMBER_ENABLED_KEY);
+      storage.removeItem(REMEMBER_EMAIL_KEY);
       return { enabled: false, identifier: '' };
     }
     const remembered = storage.getItem(REMEMBER_EMAIL_KEY) || '';
+    const trimmed = remembered.trim();
+    if (!trimmed) {
+      storage.removeItem(REMEMBER_ENABLED_KEY);
+      storage.removeItem(REMEMBER_EMAIL_KEY);
+      return { enabled: false, identifier: '' };
+    }
     return {
-      enabled: Boolean(remembered.trim()),
-      identifier: remembered.trim(),
+      enabled: true,
+      identifier: trimmed,
     };
   } catch {
     return { enabled: false, identifier: '' };
   }
 }
 
-export function saveRememberedLogin(identifier, enabled, storage = globalThis?.localStorage) {
-  if (!storage) return;
-  purgeLegacyCredentials(storage);
+export function saveRememberedLogin(
+  identifier,
+  enabled,
+  storage = globalThis?.localStorage,
+  sessionStorageRef = globalThis?.sessionStorage
+) {
+  purgeLegacyCredentials(storage, sessionStorageRef);
   try {
-    if (enabled) {
+    if (storage && enabled) {
       const normalized = normalizeIdentifier(identifier);
       if (normalized) {
         storage.setItem(REMEMBER_ENABLED_KEY, 'true');
@@ -78,9 +96,76 @@ export function saveRememberedLogin(identifier, enabled, storage = globalThis?.l
         return;
       }
     }
-    storage.removeItem(REMEMBER_ENABLED_KEY);
-    storage.removeItem(REMEMBER_EMAIL_KEY);
+    for (const target of [storage, sessionStorageRef]) {
+      if (!target) continue;
+      target.removeItem(REMEMBER_ENABLED_KEY);
+      target.removeItem(REMEMBER_EMAIL_KEY);
+    }
   } catch {
     // Ignore storage access errors
+  }
+}
+
+export async function storeBrowserCredential(
+  identifier,
+  password,
+  nav = globalThis?.navigator,
+  PasswordCredCtor = globalThis?.PasswordCredential
+) {
+  const normalized = normalizeIdentifier(identifier);
+  if (!normalized || !password || !nav?.credentials?.store || typeof PasswordCredCtor !== 'function') {
+    return false;
+  }
+  try {
+    const credential = new PasswordCredCtor({
+      id: normalized,
+      password,
+      name: normalized,
+    });
+    await nav.credentials.store(credential);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getSilentBrowserCredential(
+  expectedIdentifier = '',
+  nav = globalThis?.navigator
+) {
+  if (!nav?.credentials?.get) {
+    return null;
+  }
+  try {
+    const credential = await nav.credentials.get({
+      password: true,
+      mediation: 'silent',
+    });
+    if (!credential || credential.type !== 'password' || !credential.password) {
+      return null;
+    }
+    const normalizedExpected = normalizeIdentifier(expectedIdentifier);
+    const normalizedCredId = normalizeIdentifier(credential.id || '');
+    if (normalizedExpected && normalizedCredId && normalizedExpected !== normalizedCredId) {
+      return null;
+    }
+    return {
+      id: normalizedCredId || normalizedExpected,
+      password: credential.password,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function preventSilentCredentialAccess(nav = globalThis?.navigator) {
+  if (!nav?.credentials?.preventSilentAccess) {
+    return false;
+  }
+  try {
+    await nav.credentials.preventSilentAccess();
+    return true;
+  } catch {
+    return false;
   }
 }

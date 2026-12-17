@@ -11,6 +11,8 @@ import {
   validateFileClientSide,
   mergeAndSortMessages,
   previewTextForMessage,
+  isScrolledNearBottom,
+  shouldAutoScrollOnMessagesChange,
 } from '../src/utils/messagingHelpers.js';
 
 test('parseUtcTimestamp interprets both Z-suffixed and naive ISO timestamps as UTC instants', () => {
@@ -80,4 +82,18 @@ test('previewTextForMessage shows attachment label when text is empty', () => {
     previewTextForMessage({ content: 'Caption here', attachments: [{ category: 'IMAGE' }] }),
     'Caption here'
   );
+});
+
+test('isScrolledNearBottom detects when viewer is near latest messages vs reading older history', () => {
+  assert.equal(isScrolledNearBottom({ scrollHeight: 500, scrollTop: 0, clientHeight: 600 }), true);
+  assert.equal(isScrolledNearBottom({ scrollHeight: 2000, scrollTop: 1400, clientHeight: 500 }), true);
+  assert.equal(isScrolledNearBottom({ scrollHeight: 2000, scrollTop: 1200, clientHeight: 500 }), false);
+});
+
+test('shouldAutoScrollOnMessagesChange preserves scroll position for older history and incoming messages when scrolled up', () => {
+  assert.equal(shouldAutoScrollOnMessagesChange({ scrollIntent: 'force-bottom', isNearBottom: false }), true);
+  assert.equal(shouldAutoScrollOnMessagesChange({ scrollIntent: 'if-near-bottom', isNearBottom: true }), true);
+  assert.equal(shouldAutoScrollOnMessagesChange({ scrollIntent: 'if-near-bottom', isNearBottom: false }), false);
+  assert.equal(shouldAutoScrollOnMessagesChange({ scrollIntent: 'preserve-prepend', isNearBottom: false }), false);
+  assert.equal(shouldAutoScrollOnMessagesChange({ scrollIntent: 'none', isNearBottom: true }), false);
 });

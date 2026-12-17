@@ -8,6 +8,9 @@ import {
   readRememberedLogin,
   saveRememberedLogin,
   purgeLegacyCredentials,
+  storeBrowserCredential,
+  getSilentBrowserCredential,
+  preventSilentCredentialAccess,
 } from '../src/utils/authValidation.js';
 
 function createMemoryStorage() {
@@ -61,4 +64,56 @@ test('Save password checkbox remembers only normalized email when checked and ne
   storage.setItem('dc_last_saved_login', 'legacy');
   purgeLegacyCredentials(storage);
   assert.equal(storage.getItem('dc_last_saved_login'), null);
+});
+
+test('Remember Me cleans orphaned email, sessionStorage legacy keys, and wraps Credential Management API safely', async () => {
+  const local = createMemoryStorage();
+  const session = createMemoryStorage();
+  local.setItem('dc_remembered_email', 'stale@example.com');
+  session.setItem('dc_saved_logins', 'legacy-session');
+
+  // Without enabled flag, orphaned email is removed and not returned
+  assert.deepEqual(readRememberedLogin(local), { enabled: false, identifier: '' });
+  assert.equal(local.getItem('dc_remembered_email'), null);
+
+  // Saving unchecked clears sessionStorage legacy keys too
+  saveRememberedLogin('', false, local, session);
+  assert.equal(session.getItem('dc_saved_logins'), null);
+
+  // Mock PasswordCredential + navigator.credentials
+  let storedCred = null;
+  let silentPrevented = false;
+  class FakePasswordCredential {
+    constructor(opts) {
+      this.type = 'password';
+      this.id = opts.id;
+      this.password = opts.password;
+      this.name = opts.name;
+    }
+  }
+  const nav = {
+    credentials: {
+      store: async (cred) => {
+        storedCred = cred;
+      },
+      get: async () => storedCred,
+      preventSilentAccess: async () => {
+        silentPrevented = true;
+        storedCred = null;
+      },
+    },
+  };
+
+  assert.equal(await storeBrowserCredential('Alice@Example.com', 'MySecret@123', nav, FakePasswordCredential), true);
+  assert.deepEqual(await getSilentBrowserCredential('alice@example.com', nav), {
+    id: 'alice@example.com',
+    password: 'MySecret@123',
+  });
+  // Mismatched account identifier is ignored
+  assert.equal(await getSilentBrowserCredential('other@example.com', nav), null);
+
+  // Disabling Remember Me prevents silent access and clears credential retrieval
+  assert.equal(await preventSilentCredentialAccess(nav), true);
+  assert.equal(silentPrevented, true);
+  assert.equal(await getSilentBrowserCredential('alice@example.com', nav), null);
 });

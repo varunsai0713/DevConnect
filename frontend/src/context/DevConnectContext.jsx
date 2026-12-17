@@ -1,5 +1,10 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import { apiRequest, isJwtTokenValid } from '../api/client';
+import {
+  preventSilentCredentialAccess,
+  readRememberedLogin,
+  saveRememberedLogin,
+} from '../utils/authValidation';
 
 const DevConnectContext = createContext(null);
 
@@ -724,6 +729,10 @@ export const DevConnectProvider = ({ children }) => {
 
   const logoutUser = () => {
     localStorage.removeItem('dc_auth_token');
+    if (!readRememberedLogin().enabled) {
+      saveRememberedLogin('', false);
+      preventSilentCredentialAccess();
+    }
     setCurrentUser(null);
   };
 
